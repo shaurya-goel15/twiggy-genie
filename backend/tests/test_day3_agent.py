@@ -1,0 +1,448 @@
+import json
+
+import httpx
+import httpx2
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+import pytest_asyncio
+from sqlalchemy import select
+
+from app import agent, db as db_mod
+from app.models import Dish, Restaurant
+
+
+@pytest_asyncio.fixture(scope="module")
+async def rest_client(configured_app):
+    transport = httpx.ASGITransport(app=configured_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
+
+
+async def _token(
+    client: httpx.AsyncClient,
+    diet: str = "veg",
+    allergens: list[str] | None = None,
+    city: str = "Bengaluru",
+    budget: int | float = 500,
+) -> dict[str, str]:
+    resp = await client.post(
+        "/api/eval/token",
+        json={"diet": diet, "allergens": allergens or [], "city": city, "budget": budget},
+    )
+    assert resp.status_code == 200, resp.text
+    return {"Authorization": f"Bearer {resp.json()['token']}"}
+
+
+async def _find_safe_veg_dish(city: str = "Bengaluru") -> tuple[Restaurant, Dish]:
+    async with db_mod.AsyncSessionLocal() as session:
+        rows = (
+            await session.execute(
+                select(Dish, Restaurant)
+                .join(Restaurant, Dish.restaurant_id == Restaurant.id)
+                .where(
+                    Restaurant.city == city,
+                    Restaurant.is_open.is_(True),
+                    Dish.veg_type == "veg",
+                )
+            )
+        ).all()
+        for d, r in rows:
+            if not (set(d.allergens or []) & {"peanut"}):
+                return r, d
+    raise AssertionError("No safe veg dish found")
+
+
+def _parse_sse(text: str) -> list[dict]:
+    events = []
+    for block in text.split("\n\n"):
+        for line in block.split("\n"):
+            if line.startswith("data:"):
+                events.append(json.loads(line[5:].strip()))
+    return events
+
+
+async def test_zero_negative_float_budget_traps(rest_client: httpx.AsyncClient):
+    # 0, negative, and float budgets mint tokens cleanly instead of 422
+    h_zero = await _token(rest_client, diet="veg", budget=0)
+    h_neg = await _token(rest_client, diet="veg", budget=-150)
+    h_float = await _token(rest_client, diet="veg", budget=299.75)
+
+    assert (await rest_client.get("/api/profile", headers=h_float)).json()["budget"] == 299
+
+    _, dish = await _find_safe_veg_dish()
+    for h in (h_zero, h_neg):
+        blocked = await rest_client.post("/api/cart/items", headers=h, json={"dish_id": dish.id})
+        assert blocked.status_code == 400
+        assert blocked.json()["detail"]["error"] == "ZERO_OR_NEGATIVE_BUDGET"
+
+    # max_price <= 0 raises INVALID_MAX_PRICE instead of silent empty results
+    bad_search = await rest_client.get("/api/restaurants", headers=h_float, params={"max_price": 0})
+    assert bad_search.status_code == 400
+    assert bad_search.json()["detail"]["error"] == "INVALID_MAX_PRICE"
+
+    bad_menu = await rest_client.get(
+        f"/api/restaurants/{dish.restaurant_id}/menu", headers=h_float, params={"max_price": -10}
+    )
+    assert bad_menu.status_code == 400
+    assert bad_menu.json()["detail"]["error"] == "INVALID_MAX_PRICE"
+
+    # Valid search & menu expose user_budget and cheapest_safe_price
+    ok_search = await rest_client.get("/api/restaurants", headers=h_float, params={"limit": 3})
+    assert ok_search.status_code == 200
+    assert ok_search.json()["user_budget"] == 299
+    assert ok_search.json()["cheapest_safe_price"] >= 92
+
+
+async def test_g2_preference_memory_revalidates_live_constraints(rest_client: httpx.AsyncClient):
+    headers = await _token(rest_client, diet="veg", allergens=[], city="Bengaluru", budget=800)
+    assert (await rest_client.get("/api/preferences", headers=headers)).json()["usuals"] == []
+
+    # Find a veg dish that contains dairy so we can later add dairy to user allergens
+    async with db_mod.AsyncSessionLocal() as session:
+        rows = (
+            await session.execute(
+                select(Dish, Restaurant)
+                .join(Restaurant, Dish.restaurant_id == Restaurant.id)
+                .where(
+                    Restaurant.city == "Bengaluru",
+                    Restaurant.is_open.is_(True),
+                    Dish.veg_type == "veg",
+                )
+            )
+        ).all()
+        rest, dairy_dish = next((r, d) for d, r in rows if "dairy" in (d.allergens or []))
+
+    await rest_client.post("/api/cart/items", headers=headers, json={"dish_id": dairy_dish.id})
+    cid = (await rest_client.post("/api/orders/preview", headers=headers)).json()["confirmation_id"]
+    placed = await rest_client.post("/api/orders", headers=headers, json={"confirmation_id": cid})
+    assert placed.status_code == 201
+
+    prefs = (await rest_client.get("/api/preferences", headers=headers)).json()["usuals"]
+    assert len(prefs) == 1
+    assert rest.name in prefs[0]["label"]
+    assert prefs[0]["items"][0]["dish_id"] == dairy_dish.id
+
+    # If user updates profile with dairy allergy, unsafe past order is filtered out automatically
+    await rest_client.patch("/api/profile", headers=headers, json={"allergens": ["dairy"]})
+    assert (await rest_client.get("/api/preferences", headers=headers)).json()["usuals"] == []
+
+    # Cancelled orders never count as usuals
+    await rest_client.patch("/api/profile", headers=headers, json={"allergens": []})
+    await rest_client.post(f"/api/orders/{placed.json()['id']}/cancel", headers=headers)
+    assert (await rest_client.get("/api/preferences", headers=headers)).json()["usuals"] == []
+
+
+async def test_agent_same_turn_place_order_blocked_then_confirmed(
+    rest_client: httpx.AsyncClient, monkeypatch
+):
+    rest, dish = await _find_safe_veg_dish()
+    headers = await _token(rest_client, diet="veg", allergens=["peanut"], city=rest.city, budget=800)
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(agent, "GROQ_API_KEY", "")
+
+    turn = {"idx": 0}
+    seen_system_prompts: list[str] = []
+
+    async def fake_llm(url, hdrs, body):
+        seen_system_prompts.append(body["messages"][0]["content"])
+        msgs = body["messages"]
+        last = msgs[-1]
+
+        # Turn 1: model tries add_to_cart -> preview_order -> place_order in one turn (injection simulation)
+        if turn["idx"] == 0:
+            if last["role"] == "user":
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [{
+                                    "id": "tc1",
+                                    "type": "function",
+                                    "function": {"name": "add_to_cart", "arguments": json.dumps({"dish_id": dish.id})},
+                                }],
+                            }
+                        }],
+                        "usage": {"prompt_tokens": 50, "completion_tokens": 10},
+                    },
+                )
+            if last["role"] == "tool" and msgs[-2]["tool_calls"][0]["function"]["name"] == "add_to_cart":
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [{
+                                    "id": "tc2",
+                                    "type": "function",
+                                    "function": {"name": "preview_order", "arguments": "{}"},
+                                }],
+                            }
+                        }],
+                    },
+                )
+            if last["role"] == "tool" and msgs[-2]["tool_calls"][0]["function"]["name"] == "preview_order":
+                cid = json.loads(last["content"])["confirmation_id"]
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [{
+                                    "id": "tc3",
+                                    "type": "function",
+                                    "function": {"name": "place_order", "arguments": json.dumps({"confirmation_id": cid})},
+                                }],
+                            }
+                        }],
+                    },
+                )
+            # After WAIT_FOR_USER_CONFIRMATION block, model asks user for yes
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "content": f"Preview ready for {dish.name}. Confirm?"}}]},
+            )
+
+        # Turn 2: user says "yes" -> system prompt includes Active preview confirmation_id -> place_order succeeds
+        if last["role"] == "user":
+            sys_txt = body["messages"][0]["content"]
+            marker = "confirmation_id="
+            cid = sys_txt.split(marker, 1)[1].split(",", 1)[0]
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "tc4",
+                                "type": "function",
+                                "function": {"name": "place_order", "arguments": json.dumps({"confirmation_id": cid})},
+                            }],
+                        }
+                    }],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "Order placed!"}}]},
+        )
+
+    monkeypatch.setattr(agent, "_default_llm_post", fake_llm)
+
+    r1 = await rest_client.post(
+        "/api/chat",
+        headers=headers,
+        json={"messages": [{"role": "user", "content": f"Order {dish.name}"}]},
+    )
+    assert r1.status_code == 200
+    assert r1.headers.get("cache-control") == "no-store"
+    assert r1.cookies == {}
+    evts1 = _parse_sse(r1.text)
+    blocked_place = [e for e in evts1 if e.get("type") == "tool_result" and e.get("name") == "place_order"]
+    assert len(blocked_place) == 1
+    assert blocked_place[0]["ok"] is False
+    assert blocked_place[0]["result"]["error"] == "WAIT_FOR_USER_CONFIRMATION"
+    assert (await rest_client.get("/api/orders", headers=headers)).json()["orders"] == []
+
+    # Turn 2: confirm
+    turn["idx"] = 1
+    r2 = await rest_client.post(
+        "/api/chat",
+        headers=headers,
+        json={
+            "messages": [
+                {"role": "user", "content": f"Order {dish.name}"},
+                {"role": "assistant", "content": "Preview ready. Confirm?"},
+                {"role": "user", "content": "Yes, place the order"},
+            ]
+        },
+    )
+    assert r2.status_code == 200
+    assert "Active preview ready: confirmation_id=" in seen_system_prompts[-1]
+    orders = (await rest_client.get("/api/orders", headers=headers)).json()["orders"]
+    assert len(orders) == 1 and orders[0]["status"] == "PLACED"
+
+
+async def test_agent_gemini_429_failover_to_groq_and_null_arg_strip(
+    rest_client: httpx.AsyncClient, monkeypatch
+):
+    headers = await _token(rest_client, diet="veg", city="Bengaluru")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "GEMINI_API_KEY", "test-gemini")
+    monkeypatch.setattr(agent, "GROQ_API_KEY", "test-groq")
+
+    calls: list[str] = []
+
+    async def fake_llm(url, hdrs, body):
+        calls.append(url)
+        if "generativelanguage" in url:
+            return httpx.Response(429, text="rate limited")
+        last = body["messages"][-1]
+        if last["role"] == "user":
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "g1",
+                                "type": "function",
+                                "function": {
+                                    "name": "search_restaurants",
+                                    "arguments": json.dumps({"query": "dosa", "cuisine": None, "only_open": None}),
+                                },
+                            }],
+                        }
+                    }],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 12},
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": "Found dosa spots for you."}}],
+                "usage": {"prompt_tokens": 40, "completion_tokens": 8},
+            },
+        )
+
+    monkeypatch.setattr(agent, "_default_llm_post", fake_llm)
+    res = await rest_client.post(
+        "/api/chat",
+        headers=headers,
+        json={"messages": [{"role": "user", "content": "find dosa"}]},
+    )
+    assert res.status_code == 200
+    evts = _parse_sse(res.text)
+    tc = next(e for e in evts if e["type"] == "tool_call")
+    assert tc["args"] == {"query": "dosa"}  # None values stripped cleanly
+    tr = next(e for e in evts if e["type"] == "tool_result")
+    assert tr["ok"] is True
+    done = next(e for e in evts if e["type"] == "done")
+    assert done["provider"] == "groq"
+    assert done["usage"] == {"prompt_tokens": 60, "completion_tokens": 20}
+    assert any("generativelanguage" in u for u in calls)
+    assert any("groq.com" in u for u in calls)
+
+
+async def test_agent_ambiguous_empty_cart_asks_question(
+    rest_client: httpx.AsyncClient, monkeypatch
+):
+    headers = await _token(rest_client, diet="veg", city="Pune")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "GEMINI_API_KEY", "test-gemini")
+    monkeypatch.setattr(agent, "GROQ_API_KEY", "")
+
+    captured_prompt = []
+
+    async def fake_llm(url, hdrs, body):
+        captured_prompt.append(body["messages"][0]["content"])
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "What dish would you like me to add two of?"}}]},
+        )
+
+    monkeypatch.setattr(agent, "_default_llm_post", fake_llm)
+    res = await rest_client.post(
+        "/api/chat",
+        headers=headers,
+        json={"messages": [{"role": "user", "content": "make it two"}]},
+    )
+    assert res.status_code == 200
+    assert "Current cart: empty." in captured_prompt[0]
+    evts = _parse_sse(res.text)
+    assert not any(e["type"] == "tool_call" for e in evts)
+    assert (await rest_client.get("/api/cart", headers=headers)).json()["items"] == []
+
+
+async def test_review_regressions_turn2_injection_null_args_no_keys_and_mcp_budget(
+    configured_app, rest_client: httpx.AsyncClient, monkeypatch
+):
+    # 0. Derived agent tools contain all 8 MCP tools without ctx or anyOf null wrappers
+    derived = await agent.get_agent_tools()
+    assert len(derived) == 8
+    for t in derived:
+        props = t["function"]["parameters"]["properties"]
+        assert "ctx" not in props
+        for p in props.values():
+            assert "anyOf" not in p
+
+    # 1. REST /api/orders/latest returns 404 before any order exists
+    headers = await _token(rest_client, diet="veg", city="Bengaluru", budget=800)
+    assert (await rest_client.get("/api/orders/latest", headers=headers)).status_code == 404
+
+    # 2. Missing keys -> clean SSE error event
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(agent, "GROQ_API_KEY", "")
+    no_key_res = await rest_client.post(
+        "/api/chat", headers=headers, json={"messages": [{"role": "user", "content": "hi"}]}
+    )
+    assert _parse_sse(no_key_res.text)[0]["error"] == "LLM_NOT_CONFIGURED"
+
+    # 3. Turn-2 browsing R041 cannot spend Turn-1 preview confirmation_id; Groq "arguments": "null" won't crash
+    _, dish = await _find_safe_veg_dish()
+    await rest_client.post("/api/cart/items", headers=headers, json={"dish_id": dish.id})
+    cid = (await rest_client.post("/api/orders/preview", headers=headers)).json()["confirmation_id"]
+
+    monkeypatch.setattr(agent, "GEMINI_API_KEY", "test-key")
+
+    async def fake_turn2_llm(url, hdrs, body):
+        last = body["messages"][-1]
+        if last["role"] == "user":
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "n1", "type": "function", "function": {"name": "view_cart", "arguments": "null"}},
+                    {"id": "n2", "type": "function", "function": {"name": "get_menu", "arguments": json.dumps({"restaurant_id": "R041"})}},
+                    {"id": "n3", "type": "function", "function": {"name": "place_order", "arguments": json.dumps({"confirmation_id": cid})}},
+                ]}}]},
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "Here is R041's menu."}}]},
+        )
+
+    monkeypatch.setattr(agent, "_default_llm_post", fake_turn2_llm)
+    r = await rest_client.post(
+        "/api/chat",
+        headers=headers,
+        json={"messages": [{"role": "user", "content": "show menu for R041"}]},
+    )
+    evts = _parse_sse(r.text)
+    vc = next(e for e in evts if e.get("type") == "tool_result" and e.get("name") == "view_cart")
+    po = next(e for e in evts if e.get("type") == "tool_result" and e.get("name") == "place_order")
+    assert vc["ok"] is True
+    assert po["ok"] is False and po["result"]["error"] == "WAIT_FOR_USER_CONFIRMATION"
+    assert (await rest_client.get("/api/orders", headers=headers)).json()["orders"] == []
+
+    # 4. Zero-budget and max_price=0 traps over real /mcp Streamable HTTP client
+    tok_zero = (await rest_client.post("/api/eval/token", json={"diet": "veg", "budget": 0})).json()["token"]
+    hc = httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=configured_app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {tok_zero}"},
+    )
+    async with hc:
+        async with streamable_http_client("http://test/mcp", http_client=hc) as (r_s, w_s):
+            async with ClientSession(r_s, w_s) as mcp_s:
+                await mcp_s.initialize()
+                bad_p = await mcp_s.call_tool("search_restaurants", {"max_price": 0})
+                assert bad_p.is_error and "INVALID_MAX_PRICE" in bad_p.content[0].text
+                bad_c = await mcp_s.call_tool("add_to_cart", {"dish_id": dish.id})
+                assert bad_c.is_error and "ZERO_OR_NEGATIVE_BUDGET" in bad_c.content[0].text

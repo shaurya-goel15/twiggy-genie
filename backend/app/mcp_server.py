@@ -19,8 +19,8 @@ from app.services import (
     GuardrailError,
     svc_add_to_cart,
     svc_cancel_order,
+    resolve_floor_price,
     svc_get_menu,
-    svc_list_orders,
     svc_place_order,
     svc_preview_order,
     svc_search_restaurants,
@@ -69,11 +69,14 @@ class RestaurantSummaryOut(RestaurantInfoOut):
 class SearchRestaurantsOut(BaseModel):
     restaurants: list[RestaurantSummaryOut]
     count: int
+    user_budget: int
+    cheapest_safe_price: int | None = None
 
 
 class MenuOut(BaseModel):
     restaurant: RestaurantInfoOut
     dishes: list[DishOut]
+    user_budget: int
 
 
 class CartRestaurantOut(BaseModel):
@@ -198,15 +201,18 @@ async def search_restaurants(
     ctx: Context,
 ) -> SearchRestaurantsOut:
     """Search restaurants and dishes safe for the authenticated user's diet and allergens."""
-    rows = await _with_user(
-        ctx,
-        lambda db, user: svc_search_restaurants(
+    async def _run(db, user):
+        rows = await svc_search_restaurants(
             db, user, query=query, cuisine=cuisine, city=city, veg_only=veg_only, diet=diet,
             max_price=max_price, min_rating=min_rating, max_eta_minutes=max_eta_minutes,
             min_spice=min_spice, max_spice=max_spice, only_open=only_open, limit=limit,
-        ),
-    )
-    return SearchRestaurantsOut(restaurants=rows, count=len(rows))
+        )
+        floor = await resolve_floor_price(db, user, rows, city)
+        return SearchRestaurantsOut(
+            restaurants=rows, count=len(rows), user_budget=user.budget, cheapest_safe_price=floor
+        )
+
+    return await _with_user(ctx, _run)
 
 
 @mcp_server.tool(annotations=_READ_ONLY)
@@ -285,15 +291,7 @@ async def place_order(
 @mcp_server.tool(annotations=_READ_ONLY)
 async def track_order(order_id: str, *, ctx: Context) -> OrderOut:
     """Track an order by order_id, or pass 'latest' for the most recent order."""
-    async def _track(db, user):
-        if order_id.strip().lower() == "latest":
-            orders = await svc_list_orders(db, user)
-            if not orders:
-                raise GuardrailError("ORDER_NOT_FOUND", "No orders found for this user.", 404)
-            return orders[0]
-        return await svc_track_order(db, user, order_id)
-
-    return OrderOut(**(await _with_user(ctx, _track)))
+    return OrderOut(**(await _with_user(ctx, lambda db, user: svc_track_order(db, user, order_id))))
 
 
 @mcp_server.tool(annotations=_DESTRUCTIVE)

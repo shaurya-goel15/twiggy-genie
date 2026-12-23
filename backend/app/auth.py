@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import math
 import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
@@ -118,7 +119,7 @@ class EvalTokenRequest(BaseModel):
     diet: str = Field(default="veg")
     allergens: list[str] = Field(default_factory=list)
     city: str = Field(default="Bengaluru")
-    budget: int = Field(default=500, ge=1, le=100000)
+    budget: int | float = Field(default=500, ge=-100000, le=100000)
 
 
 @auth_router.post("/auth/signup", status_code=status.HTTP_201_CREATED)
@@ -139,7 +140,7 @@ async def signup(payload: SignupRequest, db: AsyncSession = Depends(get_db)) -> 
         lng=payload.lng if payload.lng is not None else default_lng,
         diet=_check(normalize_diet, payload.diet),
         allergens=normalize_allergens(payload.allergens),
-        budget=payload.budget,
+        budget=math.floor(payload.budget),
     )
     db.add(user)
     try:
@@ -223,7 +224,7 @@ async def create_eval_token(
         lng=default_lng,
         diet=_check(normalize_diet, payload.diet),
         allergens=normalize_allergens(payload.allergens),
-        budget=payload.budget,
+        budget=math.floor(payload.budget),
     )
     db.add(user)
     await db.commit()

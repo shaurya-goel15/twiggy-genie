@@ -159,6 +159,12 @@ async def _find_alternatives(
 async def _validate_dish_for_user(
     db: AsyncSession, user: User, dish: Dish, rest: Restaurant
 ) -> None:
+    if user.budget <= 0:
+        raise GuardrailError(
+            "ZERO_OR_NEGATIVE_BUDGET",
+            f"Your profile budget is Rs.{user.budget}, so no paid order can be placed (lowest dish on Twiggy is Rs.92).",
+            details={"budget": user.budget, "min_dish_price": 92},
+        )
     if not rest.is_open:
         raise GuardrailError(
             "RESTAURANT_CLOSED",
@@ -277,6 +283,11 @@ async def svc_search_restaurants(
         effective_diet = stricter_diet(user.diet, diet, veg_only=veg_only)
     except ValueError as exc:
         raise GuardrailError("INVALID_DIET", str(exc)) from exc
+    if max_price is not None and max_price <= 0:
+        raise GuardrailError(
+            "INVALID_MAX_PRICE",
+            "max_price must be at least Rs.1; the lowest-priced dish on Twiggy is Rs.92.",
+        )
 
     target_city = normalize_city(city, strict=False) if city else user.city
     rest_stmt = select(Restaurant).where(Restaurant.city == target_city)
@@ -365,6 +376,11 @@ async def svc_get_menu(
     min_spice: int | None = None,
     max_spice: int | None = None,
 ) -> dict[str, Any]:
+    if max_price is not None and max_price <= 0:
+        raise GuardrailError(
+            "INVALID_MAX_PRICE",
+            "max_price must be at least Rs.1; the lowest-priced dish on Twiggy is Rs.92.",
+        )
     rest = (
         await db.execute(select(Restaurant).where(Restaurant.id == restaurant_id.strip().upper()))
     ).scalar_one_or_none()
@@ -399,6 +415,7 @@ async def svc_get_menu(
             "eta_minutes": compute_eta_minutes(min_prep, rest.lat, rest.lng, user.lat, user.lng),
         },
         "dishes": serialized,
+        "user_budget": user.budget,
     }
 
 
@@ -663,9 +680,17 @@ async def svc_list_orders(db: AsyncSession, user: User) -> list[dict[str, Any]]:
 
 
 async def svc_track_order(db: AsyncSession, user: User, order_id: str) -> dict[str, Any]:
-    order = (
-        await db.execute(select(Order).where(Order.id == order_id.strip(), Order.user_id == user.id))
-    ).scalar_one_or_none()
+    oid = order_id.strip()
+    if oid.lower() == "latest":
+        order = (
+            await db.execute(
+                select(Order).where(Order.user_id == user.id).order_by(Order.created_at.desc()).limit(1)
+            )
+        ).scalar_one_or_none()
+    else:
+        order = (
+            await db.execute(select(Order).where(Order.id == oid, Order.user_id == user.id))
+        ).scalar_one_or_none()
     if order is None:
         raise GuardrailError("ORDER_NOT_FOUND", f"Order '{order_id}' not found for this user.", status.HTTP_404_NOT_FOUND)
     return _serialize_order(order)
@@ -701,3 +726,154 @@ async def svc_cancel_order(db: AsyncSession, user: User, order_id: str) -> dict[
         {"type": "order_status", "order_id": order.id, "status": "CANCELLED", "updated_at": payload["updated_at"]},
     )
     return payload
+
+
+async def resolve_floor_price(
+    db: AsyncSession, user: User, rows: list[dict[str, Any]], city: str | None = None
+) -> int | None:
+    prices = [d["price"] for r in rows for d in (r.get("sample_dishes") or [])]
+    if prices:
+        return min(prices)
+    return await svc_cheapest_safe_price(db, user, city)
+
+
+async def svc_cheapest_safe_price(
+    db: AsyncSession, user: User, city: str | None = None
+) -> int | None:
+    target_city = normalize_city(city, strict=False) if city else user.city
+    rows = (
+        await db.execute(
+            select(Dish)
+            .join(Restaurant, Dish.restaurant_id == Restaurant.id)
+            .where(
+                Restaurant.city == target_city,
+                Restaurant.is_open.is_(True),
+                *diet_sql_conditions(Dish, user.diet),
+            )
+            .order_by(Dish.price.asc())
+            .limit(30)
+        )
+    ).scalars().all()
+    for d in rows:
+        if not dish_allergen_conflicts(d.allergens, user.allergens):
+            return d.price
+    return None
+
+
+async def svc_get_usuals(db: AsyncSession, user: User, limit: int = 3) -> list[dict[str, Any]]:
+    """Derive relogin 'your usual' suggestions from past non-cancelled orders, re-checked live."""
+    orders = (
+        await db.execute(
+            select(Order)
+            .where(Order.user_id == user.id, Order.status != "CANCELLED")
+            .order_by(Order.created_at.desc())
+            .limit(25)
+        )
+    ).scalars().all()
+    if not orders:
+        return []
+
+    grouped: dict[tuple[str, tuple[tuple[str, int], ...]], dict[str, Any]] = {}
+    for o in orders:
+        sig = tuple(sorted((str(i["dish_id"]), int(i["quantity"])) for i in (o.items or [])))
+        if not sig:
+            continue
+        key = (o.restaurant_id, sig)
+        ts = ensure_utc(o.created_at).timestamp()
+        entry = grouped.get(key)
+        if entry is None:
+            grouped[key] = {"count": 1, "latest_ts": ts}
+        else:
+            entry["count"] += 1
+            entry["latest_ts"] = max(entry["latest_ts"], ts)
+
+    if not grouped:
+        return []
+
+    rest_ids = list({k[0] for k in grouped})
+    dish_ids = list({did for _, sig in grouped for did, _ in sig})
+    rests = {
+        r.id: r
+        for r in (await db.execute(select(Restaurant).where(Restaurant.id.in_(rest_ids)))).scalars().all()
+    }
+    dishes = {
+        d.id: d
+        for d in (await db.execute(select(Dish).where(Dish.id.in_(dish_ids)))).scalars().all()
+    }
+
+    candidates: list[tuple[tuple[int, float], dict[str, Any]]] = []
+    for (rid, sig), meta in grouped.items():
+        rest = rests.get(rid)
+        if rest is None or rest.city != user.city or not rest.is_open:
+            continue
+        items_out: list[dict[str, Any]] = []
+        total = 0
+        max_prep = 0
+        valid = True
+        for did, qty in sig:
+            d = dishes.get(did)
+            if (
+                d is None
+                or d.restaurant_id != rest.id
+                or not dish_matches_diet(d.veg_type, d.jain_friendly, user.diet)
+                or dish_allergen_conflicts(d.allergens, user.allergens)
+            ):
+                valid = False
+                break
+            total += d.price * qty
+            max_prep = max(max_prep, d.prep_minutes)
+            items_out.append({"dish_id": d.id, "name": d.name, "quantity": qty, "unit_price": d.price})
+        if not valid:
+            continue
+
+        eta = compute_eta_minutes(max_prep, rest.lat, rest.lng, user.lat, user.lng)
+        items_summary = ", ".join(
+            f"{i['quantity']}x {i['name']}" if i["quantity"] > 1 else i["name"] for i in items_out
+        )
+        candidates.append(
+            (
+                (-meta["count"], -meta["latest_ts"]),
+                {
+                    "restaurant_id": rest.id,
+                    "restaurant_name": rest.name,
+                    "order_count": meta["count"],
+                    "items": items_out,
+                    "total": total,
+                    "eta_minutes": eta,
+                    "label": f"Your usual from {rest.name} ({items_summary} · Rs.{total})",
+                },
+            )
+        )
+
+    candidates.sort(key=lambda x: x[0])
+    return [c[1] for c in candidates[:limit]]
+
+
+async def svc_get_active_confirmation(db: AsyncSession, user: User) -> dict[str, Any] | None:
+    cart, rest, rows = await _load_cart_bundle(db, user.id)
+    if not rows or rest is None or cart is None:
+        return None
+    total = sum(d.price * ci.quantity for ci, d in rows)
+    current_hash = compute_cart_hash(
+        user.id, rest.id, [(d.id, ci.quantity) for ci, d in rows], user.address, total
+    )
+    conf = (
+        await db.execute(
+            select(OrderConfirmation)
+            .where(
+                OrderConfirmation.user_id == user.id,
+                OrderConfirmation.used.is_(False),
+                OrderConfirmation.cart_hash == current_hash,
+            )
+            .order_by(OrderConfirmation.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if conf is None or ensure_utc(conf.expires_at) <= utc_now():
+        return None
+    return {
+        "confirmation_id": conf.id,
+        "total": conf.total,
+        "high_value_ack_required": conf.high_value_ack_required,
+        "expires_at": ensure_utc(conf.expires_at).isoformat(),
+    }

@@ -1,21 +1,25 @@
 import asyncio
 import json
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent import stream_agent_turn
 from app.auth import get_current_user
 from app.db import get_db
 from app.events import event_bus
 from app.models import User
 from app.services import (
+    GuardrailError,
+    resolve_floor_price,
     svc_add_to_cart,
     svc_cancel_order,
     svc_clear_cart,
     svc_get_menu,
+    svc_get_usuals,
     svc_list_orders,
     svc_place_order,
     svc_preview_order,
@@ -44,6 +48,15 @@ class PlaceOrderRequest(BaseModel):
     high_value_confirmed: bool = False
 
 
+class ChatMessageIn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(default="", max_length=4000)
+
+
+class ChatRequest(BaseModel):
+    messages: list[ChatMessageIn] = Field(..., min_length=1, max_length=200)
+
+
 @commerce_router.get("/restaurants")
 async def list_restaurants(
     query: str | None = None,
@@ -51,7 +64,7 @@ async def list_restaurants(
     city: str | None = None,
     veg_only: bool = False,
     diet: str | None = None,
-    max_price: int | None = Query(default=None, ge=1),
+    max_price: int | None = Query(default=None),
     min_rating: float | None = Query(default=None, ge=0, le=5),
     max_eta_minutes: int | None = Query(default=None, ge=1),
     min_spice: int | None = Query(default=None, ge=1, le=5),
@@ -66,20 +79,28 @@ async def list_restaurants(
         max_price=max_price, min_rating=min_rating, max_eta_minutes=max_eta_minutes,
         min_spice=min_spice, max_spice=max_spice, only_open=only_open, limit=limit,
     )
-    return {"restaurants": rows, "count": len(rows)}
+    floor = await resolve_floor_price(db, user, rows, city)
+    return {"restaurants": rows, "count": len(rows), "user_budget": user.budget, "cheapest_safe_price": floor}
 
 
 @commerce_router.get("/restaurants/{restaurant_id}/menu")
 async def get_menu(
     restaurant_id: str,
     safe_only: bool = False,
-    max_price: int | None = Query(default=None, ge=1),
+    max_price: int | None = Query(default=None),
     min_spice: int | None = Query(default=None, ge=1, le=5),
     max_spice: int | None = Query(default=None, ge=1, le=5),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await svc_get_menu(db, user, restaurant_id, safe_only, max_price, min_spice, max_spice)
+
+
+@commerce_router.get("/preferences")
+async def get_preferences(
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    return {"usuals": await svc_get_usuals(db, user)}
 
 
 @commerce_router.get("/cart")
@@ -133,6 +154,30 @@ async def track_order(order_id: str, user: User = Depends(get_current_user), db:
 @commerce_router.post("/orders/{order_id}/cancel")
 async def cancel_order(order_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     return await svc_cancel_order(db, user, order_id)
+
+
+@commerce_router.post("/chat")
+async def chat_stream(
+    payload: ChatRequest,
+    user: User = Depends(get_current_user),
+) -> StreamingResponse:
+    """Streaming SSE chat endpoint for Genie with visible tool calls."""
+    history = [m.model_dump() for m in payload.messages if m.content.strip()][-20:]
+    if not history:
+        raise GuardrailError("EMPTY_MESSAGE", "Chat message cannot be empty.")
+
+    async def gen():
+        try:
+            async for evt in stream_agent_turn(user.id, history):
+                yield f"data: {json.dumps(evt)}\n\n"
+        except GuardrailError as err:
+            yield f"data: {json.dumps({'type': 'error', **err.to_dict()})}\n\n"
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @commerce_router.get("/events")
