@@ -1,5 +1,6 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { ToolTrace, UsualOrder } from "../api";
+import { useVoice } from "../hooks/useVoice";
 
 export interface ChatMessage {
   id: string;
@@ -11,6 +12,7 @@ export interface ChatMessage {
 
 const STARTER_PROMPTS = [
   "Order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian",
+  "Bhai kuch teekha veg mangwa do 300 ke andar bina moongfali",
   "Make it two",
   "Swap it for something less spicy",
   "Order 10 paneer biryanis for the office",
@@ -35,6 +37,18 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
   const [expandedTool, setExpandedTool] = useState<string | null>(null);
+  const voice = useVoice();
+  const { speak } = voice;
+  const lastSpokenId = useRef<string>("");
+
+  useEffect(() => {
+    if (streaming) return;
+    const last = [...messages].reverse().find((m) => m.role === "assistant" && m.content.trim());
+    if (last && last.id !== lastSpokenId.current) {
+      lastSpokenId.current = last.id;
+      speak(last.content);
+    }
+  }, [messages, streaming, speak]);
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -173,19 +187,60 @@ export function ChatPanel({
         </div>
       )}
 
-      <form onSubmit={submit} className="p-3 border-t border-stone-200 flex gap-2 bg-white">
+      <form onSubmit={submit} className="p-3 border-t border-stone-200 flex items-center gap-2 bg-white">
+        <button
+          type="button"
+          onClick={() => voice.setLang(voice.lang === "en-IN" ? "hi-IN" : "en-IN")}
+          title="Switch voice language (English India / Hindi)"
+          className="px-2 py-2 rounded-xl border border-stone-300 text-xs font-semibold text-stone-700 hover:bg-stone-100 cursor-pointer shrink-0"
+        >
+          {voice.lang === "en-IN" ? "EN" : "HI"}
+        </button>
+        <button
+          type="button"
+          disabled={!voice.supported || streaming}
+          title={voice.supported ? "Voice input" : "Voice input requires Chrome or Edge"}
+          onClick={() =>
+            voice.toggleListen((transcript, isFinal) => {
+              setInput(transcript);
+              if (isFinal && transcript) {
+                setInput("");
+                onSend(transcript);
+              }
+            })
+          }
+          className={`px-2.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-40 ${
+            voice.listening
+              ? "bg-red-600 border-red-600 text-white animate-pulse"
+              : "border-stone-300 text-stone-700 hover:bg-stone-100"
+          }`}
+        >
+          {voice.listening ? "Stop" : "Mic"}
+        </button>
+        <button
+          type="button"
+          onClick={() => voice.setSpeakEnabled((v) => !v)}
+          title="Toggle spoken replies"
+          className={`px-2 py-2 rounded-xl border text-xs font-semibold cursor-pointer shrink-0 ${
+            voice.speakEnabled
+              ? "bg-orange-100 border-orange-300 text-orange-800"
+              : "border-stone-300 text-stone-600 hover:bg-stone-100"
+          }`}
+        >
+          {voice.speakEnabled ? "TTS On" : "TTS Off"}
+        </button>
         <input
           type="text"
           value={input}
           disabled={streaming}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask Genie... e.g. 'spicy veg under ₹300 in 30 mins'"
-          className="flex-1 px-3 py-2 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 disabled:bg-stone-50"
+          placeholder="Ask Genie in English or Hinglish..."
+          className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 disabled:bg-stone-50"
         />
         <button
           type="submit"
           disabled={streaming || !input.trim()}
-          className="px-4 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold cursor-pointer disabled:opacity-40"
+          className="px-4 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold cursor-pointer disabled:opacity-40 shrink-0"
         >
           {streaming ? "..." : "Send"}
         </button>

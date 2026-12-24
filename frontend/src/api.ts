@@ -25,10 +25,20 @@ export interface CartItem {
   unit_price: number;
   quantity: number;
   line_total: number;
+  added_by?: string | null;
+}
+
+export interface GroupMember {
+  id: string;
+  name: string;
+  diet: string;
+  allergens: string[];
 }
 
 export interface CartData {
   cart_id: string | null;
+  group_code?: string | null;
+  group_members?: GroupMember[];
   restaurant: {
     id: string;
     name: string;

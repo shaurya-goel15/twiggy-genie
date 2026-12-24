@@ -334,8 +334,8 @@ async def test_agent_gemini_429_failover_to_groq_and_null_arg_strip(
     done = next(e for e in evts if e["type"] == "done")
     assert done["provider"] == "groq"
     assert done["usage"] == {"prompt_tokens": 60, "completion_tokens": 20}
-    assert any("generativelanguage" in u for u in calls)
-    assert any("groq.com" in u for u in calls)
+    assert sum("generativelanguage" in u for u in calls) == 1
+    assert sum("groq.com" in u for u in calls) == 2
 
 
 async def test_agent_ambiguous_empty_cart_asks_question(
@@ -446,3 +446,60 @@ async def test_review_regressions_turn2_injection_null_args_no_keys_and_mcp_budg
                 assert bad_p.is_error and "INVALID_MAX_PRICE" in bad_p.content[0].text
                 bad_c = await mcp_s.call_tool("add_to_cart", {"dish_id": dish.id})
                 assert bad_c.is_error and "ZERO_OR_NEGATIVE_BUDGET" in bad_c.content[0].text
+
+
+async def test_agent_mid_turn_429_stays_pinned_and_retries(
+    rest_client: httpx.AsyncClient, monkeypatch
+):
+    headers = await _token(rest_client, diet="veg", city="Bengaluru")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "GEMINI_API_KEY", "test-gemini")
+    monkeypatch.setattr(agent, "GROQ_API_KEY", "test-groq")
+    monkeypatch.setattr(agent, "LLM_RETRY_BACKOFFS", (0.0,))
+
+    calls: list[str] = []
+    groq_round2_attempts = {"n": 0}
+
+    async def fake_llm(url, hdrs, body):
+        calls.append(url)
+        if "generativelanguage" in url:
+            return httpx.Response(429, text="rate limited")
+        last = body["messages"][-1]
+        if last["role"] == "user":
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "g1",
+                                "type": "function",
+                                "function": {"name": "view_cart", "arguments": "{}"},
+                            }],
+                        }
+                    }],
+                },
+            )
+        groq_round2_attempts["n"] += 1
+        if groq_round2_attempts["n"] == 1:
+            return httpx.Response(429, text="groq tpm")
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "Your cart is empty."}}]},
+        )
+
+    monkeypatch.setattr(agent, "_default_llm_post", fake_llm)
+    res = await rest_client.post(
+        "/api/chat",
+        headers=headers,
+        json={"messages": [{"role": "user", "content": "what is in my cart"}]},
+    )
+    assert res.status_code == 200
+    evts = _parse_sse(res.text)
+    done = next(e for e in evts if e["type"] == "done")
+    assert done["provider"] == "groq"
+    assert sum("generativelanguage" in u for u in calls) == 1
+    assert sum("groq.com" in u for u in calls) == 3

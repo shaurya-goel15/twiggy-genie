@@ -25,12 +25,12 @@ _ALLERGEN_ALIASES = {
     "moongfali": "peanut",
     "tree_nut": "tree_nut", "tree nut": "tree_nut", "tree nuts": "tree_nut",
     "tree-nut": "tree_nut", "treenut": "tree_nut", "treenuts": "tree_nut",
-    "nut": "tree_nut", "nuts": "tree_nut",
-    "dairy": "dairy", "milk": "dairy", "lactose": "dairy",
-    "egg": "egg", "eggs": "egg",
+    "nut": "tree_nut", "nuts": "tree_nut", "kaju": "tree_nut", "badam": "tree_nut",
+    "dairy": "dairy", "milk": "dairy", "lactose": "dairy", "doodh": "dairy", "malai": "dairy",
+    "egg": "egg", "eggs": "egg", "anda": "egg", "ande": "egg",
     "shellfish": "shellfish", "prawn": "shellfish", "prawns": "shellfish",
-    "shrimp": "shellfish", "crab": "shellfish",
-    "gluten": "gluten", "wheat": "gluten",
+    "shrimp": "shellfish", "crab": "shellfish", "jhinga": "shellfish",
+    "gluten": "gluten", "wheat": "gluten", "gehun": "gluten",
     "soy": "soy", "soya": "soy", "soybean": "soy", "soybeans": "soy",
 }
 
@@ -140,6 +140,33 @@ def sanitize_vendor_text(text: str | None) -> str:
     if not text:
         return ""
     return re.sub(r"\s{2,}", " ", _DIRECTIVE_PREFIX_RE.sub("", text)).strip()
+
+
+_HINGLISH_RULES: list[tuple[re.Pattern[str], dict]] = [
+    (re.compile(r"\b(?:bina\s+pyaz|bina\s+lahsun|shuddh\s+jain)\b", re.I), {"diet": "jain"}),
+    (re.compile(r"\bshakahari\b", re.I), {"diet": "veg"}),
+    (re.compile(r"\b(?:kam\s+teekha|halka|pheeka|fika)\b", re.I), {"max_spice": 2}),
+    (re.compile(r"\b(?:teekha|tikha|mirchi|chatpata|masaledar)\b", re.I), {"min_spice": 4}),
+    (re.compile(r"\b(?:meetha|mithai)\b", re.I), {"cuisine": "Desserts"}),
+    (re.compile(r"\b(?:nashta|nasta)\b", re.I), {"cuisine": "South Indian"}),
+]
+
+
+def expand_hinglish_query(query: str | None) -> dict:
+    """Map Hinglish food modifiers to structured filters and strip them from text search."""
+    out: dict = {"query": query, "cuisine": None, "min_spice": None, "max_spice": None, "diet": None}
+    if not query or not query.strip():
+        return out
+    cleaned = query
+    for pattern, updates in _HINGLISH_RULES:
+        if pattern.search(cleaned):
+            cleaned = pattern.sub(" ", cleaned)
+            for k, v in updates.items():
+                if out[k] is None:
+                    out[k] = v
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    out["query"] = cleaned or None
+    return out
 
 
 def compute_cart_hash(

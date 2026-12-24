@@ -89,6 +89,7 @@ class Cart(Base):
     restaurant_id: Mapped[str | None] = mapped_column(
         String(16), ForeignKey("restaurants.id"), nullable=True
     )
+    group_code: Mapped[str | None] = mapped_column(String(16), unique=True, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now
     )
@@ -104,6 +105,20 @@ class CartItem(Base):
     )
     dish_id: Mapped[str] = mapped_column(String(16), ForeignKey("dishes.id"), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    added_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
+
+
+class GroupMember(Base):
+    __tablename__ = "group_members"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    cart_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("carts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    diet: Mapped[str] = mapped_column(String(20), nullable=False, default="veg")
+    allergens: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class OrderConfirmation(Base):

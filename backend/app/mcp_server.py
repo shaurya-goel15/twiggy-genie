@@ -97,10 +97,13 @@ class CartItemOut(BaseModel):
     unit_price: int
     quantity: int
     line_total: int
+    added_by: str | None = None
 
 
 class CartOut(BaseModel):
     cart_id: str | None
+    group_code: str | None = None
+    group_members: list[dict[str, Any]] = []
     restaurant: CartRestaurantOut | None
     items: list[CartItemOut]
     total: int

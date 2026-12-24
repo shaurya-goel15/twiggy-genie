@@ -13,9 +13,14 @@ import {
 import { AuthView } from "./components/AuthView";
 import { CartOrderDrawer } from "./components/CartOrderDrawer";
 import { ChatMessage, ChatPanel } from "./components/ChatPanel";
+import { JoinGroupView } from "./components/JoinGroupView";
 import { ProfileBar } from "./components/ProfileBar";
 
 export default function App() {
+  const joinMatch = window.location.pathname.match(/^\/join\/([A-Za-z0-9]+)$/i);
+  if (joinMatch) {
+    return <JoinGroupView code={joinMatch[1].toUpperCase()} />;
+  }
   const [user, setUser] = useState<UserProfile | null>(null);
   const [booting, setBooting] = useState(true);
   const [cart, setCart] = useState<CartData | null>(null);
@@ -289,6 +294,15 @@ export default function App() {
                 setHighValueConfirm(false);
               } catch (err) {
                 setActionError(err instanceof Error ? err.message : "Failed to clear cart");
+              }
+            }}
+            onStartGroup={async () => {
+              setActionError("");
+              try {
+                await api<{ group_code: string }>("/api/cart/group", { method: "POST" });
+                await refreshWorkspace();
+              } catch (err) {
+                setActionError(err instanceof Error ? err.message : "Failed to start group order");
               }
             }}
             onCancelOrder={async (oid) => {

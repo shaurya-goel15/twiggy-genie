@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 import json
 import os
@@ -35,7 +36,34 @@ from app.services import (
 )
 
 LlmPostFn = Callable[[str, dict[str, str], dict[str, Any]], Awaitable[httpx.Response]]
+LLM_RETRY_BACKOFFS: tuple[float, ...] = (4.0, 8.0, 12.0)
 _cached_tools: list[dict[str, Any]] | None = None
+
+
+def _compact_dish(d: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": d["id"],
+        "name": d["name"],
+        "price": d["price"],
+        "spice_level": d["spice_level"],
+        "veg_type": d["veg_type"],
+        "jain_friendly": d["jain_friendly"],
+        "eta_minutes": d["eta_minutes"],
+        "allergens": d.get("allergens") or [],
+    }
+
+
+def _compact_restaurant(r: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": r["id"],
+        "name": r["name"],
+        "cuisine": r["cuisine"],
+        "rating": r["rating"],
+        "is_open": r["is_open"],
+        "eta_minutes": r["eta_minutes"],
+        "description": r["description"],
+        "sample_dishes": [_compact_dish(d) for d in (r.get("sample_dishes") or [])],
+    }
 
 
 def _clean_prop_schema(prop: dict[str, Any]) -> dict[str, Any]:
@@ -122,7 +150,9 @@ def _build_system_prompt(
         "4. Orders Above Rs.2000: If high_value_ack_required is true, explicitly warn that the order exceeds Rs.2,000 and ask for explicit confirmation; "
         "only call place_order with high_value_confirmed=true after the user explicitly confirms.\n"
         "5. Multi-Turn Edits: Use add_to_cart(set_quantity=true) for quantity changes, add_to_cart(replace_cart=true) for swaps, "
-        "and add_to_cart(quantity=0) to remove an item, then call preview_order again."
+        "and add_to_cart(quantity=0) to remove an item, then call preview_order again.\n"
+        "6. Hinglish: Understand Hindi-English (Hinglish) requests naturally (teekha=spicy, meetha=dessert, "
+        "bina moongfali=no peanuts, haan order kar do=confirm) and reply in the user's language style."
     )
 
 
@@ -135,6 +165,7 @@ async def call_llm_with_fallback(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None,
     llm_post: LlmPostFn | None = None,
+    prefer_provider: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     g_key = GEMINI_API_KEY or os.getenv("GEMINI_API_KEY", "").strip()
     q_key = GROQ_API_KEY or os.getenv("GROQ_API_KEY", "").strip()
@@ -149,29 +180,49 @@ async def call_llm_with_fallback(
             "Set GEMINI_API_KEY or GROQ_API_KEY in backend/.env to chat with Genie.",
             http_status=503,
         )
+    if prefer_provider:
+        pinned = [p for p in providers if p[0] == prefer_provider]
+        if pinned:
+            providers = pinned
 
     post_fn = llm_post or _default_llm_post
     last_error = ""
-    for name, url, api_key, model in providers:
-        body: dict[str, Any] = {"model": model, "messages": messages, "temperature": 0.2}
-        if tools:
-            body["tools"] = tools
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-        try:
-            resp = await post_fn(url, headers, body)
-        except (httpx.TimeoutException, httpx.TransportError) as exc:
-            last_error = f"{name}: {exc}"
+    for attempt in range(len(LLM_RETRY_BACKOFFS) + 1):
+        saw_429 = False
+        retry_after: float | None = None
+        for name, url, api_key, model in providers:
+            body: dict[str, Any] = {"model": model, "messages": messages, "temperature": 0.2}
+            if tools:
+                body["tools"] = tools
+            headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+            try:
+                resp = await post_fn(url, headers, body)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_error = f"{name}: {exc}"
+                continue
+            if resp.status_code == 429 or resp.status_code >= 500:
+                last_error = f"{name} HTTP {resp.status_code}"
+                if resp.status_code == 429:
+                    saw_429 = True
+                    ra = resp.headers.get("Retry-After")
+                    if ra:
+                        try:
+                            retry_after = max(retry_after or 0.0, float(ra))
+                        except ValueError:
+                            pass
+                continue
+            if resp.status_code >= 400:
+                raise GuardrailError(
+                    "LLM_REQUEST_FAILED",
+                    f"LLM provider '{name}' rejected request (HTTP {resp.status_code}): {resp.text[:250]}",
+                    http_status=502,
+                )
+            return resp.json(), name
+
+        if saw_429 and attempt < len(LLM_RETRY_BACKOFFS):
+            await asyncio.sleep(min(retry_after or LLM_RETRY_BACKOFFS[attempt], 15.0))
             continue
-        if resp.status_code == 429 or resp.status_code >= 500:
-            last_error = f"{name} HTTP {resp.status_code}"
-            continue
-        if resp.status_code >= 400:
-            raise GuardrailError(
-                "LLM_REQUEST_FAILED",
-                f"LLM provider '{name}' rejected request (HTTP {resp.status_code}): {resp.text[:250]}",
-                http_status=502,
-            )
-        return resp.json(), name
+        break
 
     raise GuardrailError(
         "LLM_UNAVAILABLE",
@@ -201,16 +252,34 @@ async def _dispatch_tool(
     try:
         async with db_mod.AsyncSessionLocal() as db:
             if name == "search_restaurants":
-                rows = await svc_search_restaurants(db, user, **args)
-                floor = await resolve_floor_price(db, user, rows, args.get("city"))
+                call_args = {"limit": 5, **args}
+                rows = await svc_search_restaurants(db, user, **call_args)
+                floor = await resolve_floor_price(db, user, rows, call_args.get("city"))
                 return True, {
-                    "restaurants": rows,
+                    "restaurants": [_compact_restaurant(r) for r in rows],
                     "count": len(rows),
                     "user_budget": user.budget,
                     "cheapest_safe_price": floor,
                 }
             if name == "get_menu":
-                return True, await svc_get_menu(db, user, **args)
+                call_args = {"safe_only": True, **args}
+                menu = await svc_get_menu(db, user, **call_args)
+                r = menu["restaurant"]
+                dishes = menu["dishes"]
+                return True, {
+                    "restaurant": {
+                        "id": r["id"],
+                        "name": r["name"],
+                        "cuisine": r["cuisine"],
+                        "rating": r["rating"],
+                        "is_open": r["is_open"],
+                        "eta_minutes": r["eta_minutes"],
+                        "description": r["description"],
+                    },
+                    "dishes": [_compact_dish(d) for d in dishes[:12]],
+                    "total_dishes": len(dishes),
+                    "user_budget": menu["user_budget"],
+                }
             if name == "add_to_cart":
                 return True, await svc_add_to_cart(db, user, **args)
             if name == "view_cart":
@@ -257,6 +326,7 @@ async def stream_agent_turn(
             messages,
             tools=None if is_last else tools,
             llm_post=llm_post,
+            prefer_provider=provider_used or None,
         )
         u = data.get("usage") or {}
         usage_totals["prompt_tokens"] += int(u.get("prompt_tokens") or 0)

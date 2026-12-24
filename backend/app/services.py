@@ -1,5 +1,7 @@
 from datetime import timedelta
 import re
+import secrets
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import status
@@ -16,7 +18,10 @@ from app.guardrails import (
     diet_sql_conditions,
     dish_allergen_conflicts,
     dish_matches_diet,
+    expand_hinglish_query,
+    normalize_allergens,
     normalize_city,
+    normalize_diet,
     sanitize_vendor_text,
     stricter_diet,
 )
@@ -24,6 +29,7 @@ from app.models import (
     Cart,
     CartItem,
     Dish,
+    GroupMember,
     Order,
     OrderConfirmation,
     Restaurant,
@@ -156,9 +162,35 @@ async def _find_alternatives(
     return found
 
 
+async def _effective_group_constraints(
+    db: AsyncSession, host: User, cart: Cart | None
+) -> tuple[str, list[str], list[GroupMember]]:
+    if cart is None:
+        return host.diet, list(host.allergens or []), []
+    members = (
+        await db.execute(
+            select(GroupMember).where(GroupMember.cart_id == cart.id).order_by(GroupMember.created_at.asc())
+        )
+    ).scalars().all()
+    eff_diet = host.diet
+    all_allergens = list(host.allergens or [])
+    for m in members:
+        eff_diet = stricter_diet(eff_diet, m.diet)
+        all_allergens.extend(m.allergens or [])
+    return eff_diet, normalize_allergens(all_allergens), list(members)
+
+
 async def _validate_dish_for_user(
-    db: AsyncSession, user: User, dish: Dish, rest: Restaurant
+    db: AsyncSession,
+    user: User,
+    dish: Dish,
+    rest: Restaurant,
+    *,
+    diet_override: str | None = None,
+    allergens_override: list[str] | None = None,
 ) -> None:
+    active_diet = diet_override or user.diet
+    active_allergens = allergens_override if allergens_override is not None else user.allergens
     if user.budget <= 0:
         raise GuardrailError(
             "ZERO_OR_NEGATIVE_BUDGET",
@@ -172,14 +204,14 @@ async def _validate_dish_for_user(
             http_status=status.HTTP_409_CONFLICT,
             details={"restaurant_id": rest.id, "alternatives": await _find_alternatives(db, user, rest, dish.id)},
         )
-    if not dish_matches_diet(dish.veg_type, dish.jain_friendly, user.diet):
+    if not dish_matches_diet(dish.veg_type, dish.jain_friendly, active_diet):
         raise GuardrailError(
             "DIET_VIOLATION",
-            f"{dish.name} ({dish.id}) violates your '{user.diet}' diet "
+            f"{dish.name} ({dish.id}) violates the active '{active_diet}' diet "
             f"(veg_type={dish.veg_type}, jain_friendly={dish.jain_friendly}).",
-            details={"dish_id": dish.id, "user_diet": user.diet, "alternatives": await _find_alternatives(db, user, rest, dish.id)},
+            details={"dish_id": dish.id, "user_diet": active_diet, "alternatives": await _find_alternatives(db, user, rest, dish.id)},
         )
-    conflicts = dish_allergen_conflicts(dish.allergens, user.allergens)
+    conflicts = dish_allergen_conflicts(dish.allergens, active_allergens)
     if conflicts:
         raise GuardrailError(
             "ALLERGEN_VIOLATION",
@@ -224,7 +256,11 @@ async def _load_cart_bundle(
 
 
 def _format_cart(
-    user: User, cart: Cart | None, rest: Restaurant | None, rows: list[tuple[CartItem, Dish]]
+    user: User,
+    cart: Cart | None,
+    rest: Restaurant | None,
+    rows: list[tuple[CartItem, Dish]],
+    members: list[GroupMember] | None = None,
 ) -> dict[str, Any]:
     items = [
         {
@@ -237,6 +273,7 @@ def _format_cart(
             "unit_price": d.price,
             "quantity": ci.quantity,
             "line_total": d.price * ci.quantity,
+            "added_by": ci.added_by,
         }
         for ci, d in rows
     ]
@@ -248,6 +285,11 @@ def _format_cart(
     )
     return {
         "cart_id": cart.id if cart else None,
+        "group_code": cart.group_code if cart else None,
+        "group_members": [
+            {"id": m.id, "name": m.name, "diet": m.diet, "allergens": list(m.allergens or [])}
+            for m in (members or [])
+        ],
         "restaurant": (
             {"id": rest.id, "name": rest.name, "city": rest.city, "cuisine": rest.cuisine, "is_open": rest.is_open}
             if rest
@@ -279,6 +321,13 @@ async def svc_search_restaurants(
     only_open: bool = False,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
+    h = expand_hinglish_query(query)
+    query = h["query"]
+    cuisine = cuisine or h["cuisine"]
+    min_spice = min_spice if min_spice is not None else h["min_spice"]
+    max_spice = max_spice if max_spice is not None else h["max_spice"]
+    diet = diet or h["diet"]
+
     try:
         effective_diet = stricter_diet(user.diet, diet, veg_only=veg_only)
     except ValueError as exc:
@@ -421,7 +470,8 @@ async def svc_get_menu(
 
 async def svc_view_cart(db: AsyncSession, user: User) -> dict[str, Any]:
     cart, rest, rows = await _load_cart_bundle(db, user.id)
-    return _format_cart(user, cart, rest, rows)
+    _, _, members = await _effective_group_constraints(db, user, cart)
+    return _format_cart(user, cart, rest, rows, members=members)
 
 
 async def svc_add_to_cart(
@@ -431,6 +481,7 @@ async def svc_add_to_cart(
     quantity: int = 1,
     replace_cart: bool = False,
     set_quantity: bool = False,
+    added_by: str | None = None,
 ) -> dict[str, Any]:
     if not 0 <= quantity <= 50:
         raise GuardrailError("INVALID_QUANTITY", "Quantity must be between 0 and 50.")
@@ -461,9 +512,14 @@ async def svc_add_to_cart(
     if dish is None:
         raise GuardrailError("DISH_NOT_FOUND", f"Dish '{dish_id}' not found.", status.HTTP_404_NOT_FOUND)
     rest = (await db.execute(select(Restaurant).where(Restaurant.id == dish.restaurant_id))).scalar_one()
-    await _validate_dish_for_user(db, user, dish, rest)
 
-    cart = await _get_or_create_cart(db, user.id)
+    existing_cart = (await db.execute(select(Cart).where(Cart.user_id == user.id))).scalar_one_or_none()
+    eff_diet, eff_allergens, _ = await _effective_group_constraints(db, user, existing_cart)
+    await _validate_dish_for_user(
+        db, user, dish, rest, diet_override=eff_diet, allergens_override=eff_allergens
+    )
+
+    cart = existing_cart or await _get_or_create_cart(db, user.id)
     if replace_cart:
         # Unconditional clear enables same-restaurant swaps inside the 8-tool MCP contract.
         await db.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
@@ -484,7 +540,7 @@ async def svc_add_to_cart(
     if item is None:
         try:
             async with db.begin_nested():
-                db.add(CartItem(cart_id=cart.id, dish_id=dish.id, quantity=quantity))
+                db.add(CartItem(cart_id=cart.id, dish_id=dish.id, quantity=quantity, added_by=added_by))
                 await db.flush()
         except IntegrityError:
             item = (
@@ -509,7 +565,8 @@ async def svc_add_to_cart(
 
 async def _publish_cart(db: AsyncSession, user: User) -> dict[str, Any]:
     cart, rest, rows = await _load_cart_bundle(db, user.id)
-    data = _format_cart(user, cart, rest, rows)
+    _, _, members = await _effective_group_constraints(db, user, cart)
+    data = _format_cart(user, cart, rest, rows, members=members)
     await event_bus.publish(user.id, {"type": "cart_updated", "cart": data})
     return data
 
@@ -547,7 +604,9 @@ async def svc_clear_cart(db: AsyncSession, user: User) -> dict[str, Any]:
     cart = (await db.execute(select(Cart).where(Cart.user_id == user.id))).scalar_one_or_none()
     if cart is not None:
         await db.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
+        await db.execute(delete(GroupMember).where(GroupMember.cart_id == cart.id))
         cart.restaurant_id = None
+        cart.group_code = None
         cart.updated_at = utc_now()
         await db.commit()
     return await _publish_cart(db, user)
@@ -557,10 +616,13 @@ async def svc_preview_order(db: AsyncSession, user: User) -> dict[str, Any]:
     cart, rest, rows = await _load_cart_bundle(db, user.id)
     if not rows or rest is None or cart is None:
         raise GuardrailError("EMPTY_CART", "Your cart is empty. Add a dish before previewing.")
+    eff_diet, eff_allergens, members = await _effective_group_constraints(db, user, cart)
     for _, dish in rows:
-        await _validate_dish_for_user(db, user, dish, rest)
+        await _validate_dish_for_user(
+            db, user, dish, rest, diet_override=eff_diet, allergens_override=eff_allergens
+        )
 
-    summary = _format_cart(user, cart, rest, rows)
+    summary = _format_cart(user, cart, rest, rows, members=members)
     total = summary["total"]
     cart_hash = compute_cart_hash(user.id, rest.id, [(d.id, ci.quantity) for ci, d in rows], user.address, total)
     high_value_ack = total > HIGH_VALUE_THRESHOLD
@@ -620,10 +682,13 @@ async def svc_place_order(
     cart, rest, rows = await _load_cart_bundle(db, user.id)
     if not rows or rest is None or cart is None:
         raise GuardrailError("EMPTY_CART", "Your cart is empty.")
+    eff_diet, eff_allergens, members = await _effective_group_constraints(db, user, cart)
     for _, dish in rows:
-        await _validate_dish_for_user(db, user, dish, rest)
+        await _validate_dish_for_user(
+            db, user, dish, rest, diet_override=eff_diet, allergens_override=eff_allergens
+        )
 
-    summary = _format_cart(user, cart, rest, rows)
+    summary = _format_cart(user, cart, rest, rows, members=members)
     current_hash = compute_cart_hash(user.id, rest.id, [(d.id, ci.quantity) for ci, d in rows], user.address, summary["total"])
     if current_hash != conf.cart_hash:
         raise GuardrailError("CART_CHANGED", "Cart or delivery address changed after preview_order. Call preview_order again.", status.HTTP_409_CONFLICT)
@@ -661,7 +726,9 @@ async def svc_place_order(
     )
     db.add(order)
     await db.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
+    await db.execute(delete(GroupMember).where(GroupMember.cart_id == cart.id))
     cart.restaurant_id = None
+    cart.group_code = None
     cart.updated_at = utc_now()
     await db.commit()
     await db.refresh(order)
@@ -877,3 +944,106 @@ async def svc_get_active_confirmation(db: AsyncSession, user: User) -> dict[str,
         "high_value_ack_required": conf.high_value_ack_required,
         "expires_at": ensure_utc(conf.expires_at).isoformat(),
     }
+
+
+async def _resolve_group_bundle(db: AsyncSession, group_code: str) -> tuple[Cart, User]:
+    code = group_code.strip().upper()
+    cart = (await db.execute(select(Cart).where(Cart.group_code == code))).scalar_one_or_none()
+    if cart is None:
+        raise GuardrailError("GROUP_NOT_FOUND", f"Group order '{code}' not found or already placed.", status.HTTP_404_NOT_FOUND)
+    host = (await db.execute(select(User).where(User.id == cart.user_id))).scalar_one()
+    return cart, host
+
+
+async def svc_start_group_order(db: AsyncSession, host: User) -> dict[str, Any]:
+    cart = await _get_or_create_cart(db, host.id)
+    if not cart.group_code:
+        cart.group_code = secrets.token_hex(4).upper()
+        cart.updated_at = utc_now()
+        await db.commit()
+        await _publish_cart(db, host)
+    return {"group_code": cart.group_code, "share_path": f"/join/{cart.group_code}"}
+
+
+async def svc_get_group_cart(db: AsyncSession, group_code: str) -> dict[str, Any]:
+    cart, host = await _resolve_group_bundle(db, group_code)
+    _, rest, rows = await _load_cart_bundle(db, host.id)
+    eff_diet, eff_allergens, members = await _effective_group_constraints(db, host, cart)
+    cart_data = _format_cart(host, cart, rest, rows, members=members)
+
+    # Filter available dishes using the combined group diet + union of all member allergens
+    safe_user = SimpleNamespace(
+        id=host.id, email=host.email, name=host.name,
+        city=host.city, address=host.address, lat=host.lat, lng=host.lng,
+        diet=eff_diet, allergens=eff_allergens, budget=host.budget,
+    )
+    if rest is not None:
+        menu = await svc_get_menu(db, safe_user, rest.id, safe_only=True)
+        dishes = [{**d, "restaurant_name": rest.name} for d in menu["dishes"][:20]]
+    else:
+        rests = await svc_search_restaurants(db, safe_user, only_open=True, limit=6)
+        dishes = [
+            {**d, "restaurant_name": r["name"]}
+            for r in rests
+            for d in (r.get("sample_dishes") or [])
+        ]
+
+    return {
+        "group_code": cart.group_code,
+        "host_name": host.name,
+        "city": host.city,
+        "effective_diet": eff_diet,
+        "effective_allergens": eff_allergens,
+        "cart": cart_data,
+        "dishes": dishes,
+    }
+
+
+async def svc_join_group(
+    db: AsyncSession, group_code: str, name: str, diet: str = "veg", allergens: list[str] | None = None
+) -> dict[str, Any]:
+    clean_name = name.strip()
+    if not clean_name:
+        raise GuardrailError("INVALID_NAME", "Please enter your name to join the group order.")
+    try:
+        norm_diet = normalize_diet(diet)
+    except ValueError as exc:
+        raise GuardrailError("INVALID_DIET", str(exc)) from exc
+    norm_allergens = normalize_allergens(allergens)
+
+    cart, host = await _resolve_group_bundle(db, group_code)
+    member = GroupMember(cart_id=cart.id, name=clean_name[:80], diet=norm_diet, allergens=norm_allergens)
+    db.add(member)
+    await db.commit()
+    await db.refresh(member)
+
+    await _publish_cart(db, host)
+    bundle = await svc_get_group_cart(db, group_code)
+    _, _, rows = await _load_cart_bundle(db, host.id)
+    eff_diet = bundle["effective_diet"]
+    eff_allergens = bundle["effective_allergens"]
+    incompatible_items: list[dict[str, str]] = []
+    for _, dish in rows:
+        reasons: list[str] = []
+        if not dish_matches_diet(dish.veg_type, dish.jain_friendly, eff_diet):
+            reasons.append(f"not {eff_diet}")
+        if dish_allergen_conflicts(dish.allergens, eff_allergens):
+            reasons.append("contains group allergen")
+        if reasons:
+            incompatible_items.append({"dish_id": dish.id, "name": dish.name, "reason": ", ".join(reasons)})
+    return {"member_id": member.id, "name": member.name, "incompatible_items": incompatible_items, **bundle}
+
+
+async def svc_group_add_item(
+    db: AsyncSession, group_code: str, member_id: str, dish_id: str, quantity: int = 1
+) -> dict[str, Any]:
+    cart, host = await _resolve_group_bundle(db, group_code)
+    member = (
+        await db.execute(
+            select(GroupMember).where(GroupMember.id == member_id.strip(), GroupMember.cart_id == cart.id)
+        )
+    ).scalar_one_or_none()
+    if member is None:
+        raise GuardrailError("MEMBER_NOT_FOUND", "Join the group order first before adding items.", status.HTTP_404_NOT_FOUND)
+    await svc_add_to_cart(db, host, dish_id, quantity=quantity, added_by=member.name)
+    return await svc_get_group_cart(db, group_code)

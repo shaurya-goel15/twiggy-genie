@@ -13,6 +13,7 @@ interface CartOrderDrawerProps {
   orders: OrderData[];
   onSetQty: (dishId: string, qty: number) => Promise<void>;
   onClearCart: () => Promise<void>;
+  onStartGroup: () => Promise<void>;
   onCancelOrder: (orderId: string) => Promise<void>;
 }
 
@@ -21,23 +22,63 @@ export function CartOrderDrawer({
   orders,
   onSetQty,
   onClearCart,
+  onStartGroup,
   onCancelOrder,
 }: CartOrderDrawerProps) {
   return (
     <aside className="flex flex-col gap-4 h-full overflow-y-auto">
       <div className="bg-white rounded-2xl border border-stone-200 shadow-sm p-4 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="font-semibold text-stone-900">Live Cart</h2>
-          {cart && cart.items.length > 0 && (
-            <button
-              type="button"
-              onClick={() => void onClearCart()}
-              className="text-xs text-red-600 hover:underline cursor-pointer"
-            >
-              Clear
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {!cart?.group_code && (
+              <button
+                type="button"
+                onClick={() => void onStartGroup()}
+                className="text-xs px-2 py-1 rounded-lg bg-orange-50 border border-orange-200 text-orange-800 hover:bg-orange-100 font-medium cursor-pointer"
+              >
+                Share Group Link
+              </button>
+            )}
+            {cart && cart.items.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void onClearCart()}
+                className="text-xs text-red-600 hover:underline cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
         </div>
+
+        {cart?.group_code && (
+          <div className="p-2.5 rounded-xl bg-orange-50 border border-orange-200 text-xs space-y-1">
+            <div className="font-semibold text-orange-950">Group Link Active ({cart.group_code})</div>
+            <div className="flex items-center gap-1.5">
+              <input
+                readOnly
+                value={`${window.location.origin}/join/${cart.group_code}`}
+                onClick={(e) => e.currentTarget.select()}
+                className="flex-1 px-2 py-1 rounded bg-white border border-orange-200 text-[11px] font-mono"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  void navigator.clipboard?.writeText(`${window.location.origin}/join/${cart.group_code}`)
+                }
+                className="px-2 py-1 rounded bg-orange-600 text-white font-semibold cursor-pointer"
+              >
+                Copy
+              </button>
+            </div>
+            {cart.group_members && cart.group_members.length > 0 && (
+              <div className="text-[11px] text-orange-900">
+                Joined: {cart.group_members.map((m) => `${m.name} (${m.diet})`).join(", ")}
+              </div>
+            )}
+          </div>
+        )}
 
         {!cart || cart.items.length === 0 ? (
           <p className="text-xs text-stone-500">Your cart is empty.</p>
@@ -53,7 +94,14 @@ export function CartOrderDrawer({
               {cart.items.map((item) => (
                 <div key={item.dish_id} className="py-2 flex items-center justify-between gap-2 text-sm">
                   <div>
-                    <div className="font-medium text-stone-800">{item.name}</div>
+                    <div className="font-medium text-stone-800">
+                      {item.name}
+                      {item.added_by ? (
+                        <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-orange-100 text-orange-800">
+                          by {item.added_by}
+                        </span>
+                      ) : null}
+                    </div>
                     <div className="text-xs text-stone-500">
                       ₹{item.unit_price} · spice {item.spice_level}/5
                     </div>
