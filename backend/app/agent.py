@@ -335,8 +335,13 @@ async def stream_agent_turn(
         msg = ((data.get("choices") or [{}])[0]).get("message") or {}
         tool_calls = msg.get("tool_calls") or []
 
-        if not tool_calls:
-            reply = (msg.get("content") or "").strip() or "How can I help with your order?"
+        if not tool_calls or is_last:
+            fallback = (
+                "Please check your cart or let me know how you'd like to proceed."
+                if tool_calls
+                else "How can I help with your order?"
+            )
+            reply = (msg.get("content") or "").strip() or fallback
             yield {"type": "token", "text": reply}
             yield {
                 "type": "done",

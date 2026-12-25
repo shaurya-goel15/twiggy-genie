@@ -2,6 +2,7 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -18,7 +19,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app import db as db_mod  # noqa: E402
-from app.config import HIGH_VALUE_THRESHOLD  # noqa: E402
+from app.config import HIGH_VALUE_THRESHOLD, normalize_db_url  # noqa: E402
 from app.main import app  # noqa: E402
 
 EXPECTED_TOOLS = {
@@ -319,9 +320,20 @@ async def run_all_traps(client: httpx.AsyncClient, base_url: str, asgi_app=None)
 
 
 async def main_async(base_url: str) -> int:
+    test_db_url = os.getenv("TEST_DATABASE_URL", "").strip()
     if base_url:
         async with httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=30.0) as client:
             results = await run_all_traps(client, base_url, asgi_app=None)
+    elif test_db_url:
+        url, args = normalize_db_url(test_db_url)
+        await db_mod.engine.dispose()
+        db_mod.configure_engine(url, args)
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30.0
+            ) as client:
+                results = await run_all_traps(client, "", asgi_app=app)
+        await db_mod.engine.dispose()
     else:
         with tempfile.TemporaryDirectory(prefix="twiggy_mcp_traps_") as tmp:
             db_mod.configure_engine(f"sqlite+aiosqlite:///{tmp}/traps.db")

@@ -6,6 +6,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR.parent / "data"
 
 load_dotenv(BASE_DIR.parent / ".env")
+load_dotenv(BASE_DIR.parent / ".env.local", override=True)
 load_dotenv(BASE_DIR / ".env", override=True)
 
 
@@ -24,6 +25,8 @@ def normalize_db_url(raw: str | None) -> tuple[str, dict]:
         kept = [p for p in query.split("&") if not p.startswith(("sslmode=", "channel_binding="))]
         url = f"{base}?{'&'.join(kept)}" if kept else base
         connect_args["ssl"] = "require"
+    if "asyncpg" in url and "-pooler" in url:
+        connect_args["statement_cache_size"] = 0
     return url, connect_args
 
 

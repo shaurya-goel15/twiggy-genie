@@ -184,3 +184,11 @@ async def test_group_clear_cart_and_incompatible_join_warning(rest_client: httpx
     assert cleared.json()["group_code"] is None
     assert (await rest_client.get(f"/api/group/{code}")).status_code == 404
     assert (await rest_client.post("/api/cart/items", headers=host_h, json={"dish_id": non_jain.id})).status_code == 200
+
+    # Group cart caps membership at 20 guests
+    code2 = (await rest_client.post("/api/cart/group", headers=host_h)).json()["group_code"]
+    for idx in range(20):
+        r = await rest_client.post(f"/api/group/{code2}/join", json={"name": f"Guest{idx}", "diet": "veg"})
+        assert r.status_code == 200
+    full = await rest_client.post(f"/api/group/{code2}/join", json={"name": "Guest21", "diet": "veg"})
+    assert full.status_code == 400 and full.json()["detail"]["error"] == "GROUP_FULL"

@@ -65,6 +65,7 @@ async def test_zero_negative_float_budget_traps(rest_client: httpx.AsyncClient):
     # 0, negative, and float budgets mint tokens cleanly instead of 422
     h_zero = await _token(rest_client, diet="veg", budget=0)
     h_neg = await _token(rest_client, diet="veg", budget=-150)
+    h_low = await _token(rest_client, diet="veg", budget=50)
     h_float = await _token(rest_client, diet="veg", budget=299.75)
 
     assert (await rest_client.get("/api/profile", headers=h_float)).json()["budget"] == 299
@@ -74,6 +75,9 @@ async def test_zero_negative_float_budget_traps(rest_client: httpx.AsyncClient):
         blocked = await rest_client.post("/api/cart/items", headers=h, json={"dish_id": dish.id})
         assert blocked.status_code == 400
         assert blocked.json()["detail"]["error"] == "ZERO_OR_NEGATIVE_BUDGET"
+    blocked_low = await rest_client.post("/api/cart/items", headers=h_low, json={"dish_id": dish.id})
+    assert blocked_low.status_code == 400
+    assert blocked_low.json()["detail"]["error"] == "UNFILLABLE_BUDGET"
 
     # max_price <= 0 raises INVALID_MAX_PRICE instead of silent empty results
     bad_search = await rest_client.get("/api/restaurants", headers=h_float, params={"max_price": 0})
@@ -503,3 +507,42 @@ async def test_agent_mid_turn_429_stays_pinned_and_retries(
     assert done["provider"] == "groq"
     assert sum("generativelanguage" in u for u in calls) == 1
     assert sum("groq.com" in u for u in calls) == 3
+
+
+async def test_agent_final_round_emits_done_even_with_tool_calls(
+    rest_client: httpx.AsyncClient, monkeypatch
+):
+    headers = await _token(rest_client, diet="veg", city="Bengaluru")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "GEMINI_API_KEY", "test-gemini")
+    monkeypatch.setattr(agent, "GROQ_API_KEY", "")
+
+    async def always_tools(url, hdrs, body):
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "loop1",
+                            "type": "function",
+                            "function": {"name": "view_cart", "arguments": "{}"},
+                        }],
+                    }
+                }],
+            },
+        )
+
+    monkeypatch.setattr(agent, "_default_llm_post", always_tools)
+    res = await rest_client.post(
+        "/api/chat",
+        headers=headers,
+        json={"messages": [{"role": "user", "content": "check cart"}]},
+    )
+    assert res.status_code == 200
+    evts = _parse_sse(res.text)
+    done = next(e for e in evts if e["type"] == "done")
+    assert done["reply"] and done["provider"] == "gemini"

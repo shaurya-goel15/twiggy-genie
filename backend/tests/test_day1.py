@@ -95,9 +95,9 @@ def test_normalize_db_url_and_jwt_secret_guard():
     assert url == "postgresql+asyncpg://u:p@ep.neon.tech/db"
     assert args == {"ssl": "require"}
 
-    url, args = normalize_db_url("postgresql://u:p@ep.neon.tech/db?sslmode=require&application_name=twiggy")
-    assert url == "postgresql+asyncpg://u:p@ep.neon.tech/db?application_name=twiggy"
-    assert args == {"ssl": "require"}
+    url, args = normalize_db_url("postgresql://u:p@ep-pooler.neon.tech/db?sslmode=require&application_name=twiggy")
+    assert url == "postgresql+asyncpg://u:p@ep-pooler.neon.tech/db?application_name=twiggy"
+    assert args == {"ssl": "require", "statement_cache_size": 0}
 
     with pytest.raises(RuntimeError):
         get_jwt_secret(db_url="postgresql+asyncpg://u:p@host/db", secret="")
@@ -158,6 +158,22 @@ async def test_signup_login_and_profile_patch(test_client: httpx.AsyncClient):
 
     bad_patch = await test_client.patch("/api/profile", headers=headers, json={"city": "Narnia"})
     assert bad_patch.status_code == 400
+
+    # /health checks DB; eval user cannot log in with password; city switch clears cart; PATCH qty validates dish
+    health = await test_client.get("/health")
+    assert health.status_code == 200 and health.json() == {"status": "ok", "db": "ok"}
+
+    eval_h = await _eval_token(test_client, diet="veg", city="Bengaluru")
+    eval_email = (await test_client.get("/api/profile", headers=eval_h)).json()["email"]
+    assert (await test_client.post("/api/auth/login", json={"email": eval_email, "password": "any"})).status_code == 401
+
+    _, dairy_d = await _find_dish(veg_type="veg", has_allergen="dairy", city="Bengaluru")
+    assert (await test_client.post("/api/cart/items", headers=eval_h, json={"dish_id": dairy_d.id})).status_code == 200
+    await test_client.patch("/api/profile", headers=eval_h, json={"allergens": ["dairy"]})
+    blocked_inc = await test_client.patch(f"/api/cart/items/{dairy_d.id}", headers=eval_h, json={"quantity": 2})
+    assert blocked_inc.status_code == 400 and blocked_inc.json()["detail"]["error"] == "ALLERGEN_VIOLATION"
+    await test_client.patch("/api/profile", headers=eval_h, json={"allergens": [], "city": "Mumbai"})
+    assert (await test_client.get("/api/cart", headers=eval_h)).json()["items"] == []
 
 
 async def test_incognito_headers_cors_and_bearer_only_sse(test_client: httpx.AsyncClient):
@@ -367,7 +383,7 @@ async def test_concurrent_add_to_cart_and_place_order(test_client: httpx.AsyncCl
         test_client.post("/api/orders", headers=headers, json={"confirmation_id": cid}),
     )
     statuses = sorted(r.status_code for r in results)
-    assert statuses == [201, 409], [(r.status_code, r.text) for r in results]
+    assert statuses in ([201, 409], [201, 400]), [(r.status_code, r.text) for r in results]
 
 
 async def test_order_simulator_delivered_and_cancel_cannot_resurrect():

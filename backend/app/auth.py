@@ -14,6 +14,7 @@ from app.config import CITY_CENTERS, JWT_ALG, JWT_TTL_SECONDS, get_jwt_secret
 from app.db import get_db
 from app.guardrails import normalize_allergens, normalize_city, normalize_diet
 from app.models import User
+from app.services import svc_clear_cart
 
 password_hasher = PasswordHash.recommended()
 auth_router = APIRouter(prefix="/api", tags=["auth"])
@@ -159,7 +160,11 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)) -> di
     user = (
         await db.execute(select(User).where(User.email == payload.email.strip().lower()))
     ).scalar_one_or_none()
-    if user is None or not password_hasher.verify(payload.password, user.password_hash):
+    if (
+        user is None
+        or not user.password_hash.startswith("$")
+        or not password_hasher.verify(payload.password, user.password_hash)
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password"
         )
@@ -177,11 +182,13 @@ async def update_profile(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    city_changed = False
     if payload.name is not None:
         user.name = payload.name.strip()
     if payload.city is not None:
         old_default_addr = CITY_CENTERS.get(user.city, (0, 0, ""))[2]
         new_city = _check(lambda c: normalize_city(c, strict=True), payload.city)
+        city_changed = new_city != user.city
         new_lat, new_lng, new_default_addr = CITY_CENTERS[new_city]
         user.city = new_city
         user.lat = payload.lat if payload.lat is not None else new_lat
@@ -203,6 +210,8 @@ async def update_profile(
 
     await db.commit()
     await db.refresh(user)
+    if city_changed:
+        await svc_clear_cart(db, user)
     return serialize_user(user)
 
 
@@ -216,7 +225,7 @@ async def create_eval_token(
     default_lat, default_lng, default_addr = CITY_CENTERS[city]
     user = User(
         email=f"eval_{uuid.uuid4().hex}@twiggy.local",
-        password_hash=password_hasher.hash(uuid.uuid4().hex),
+        password_hash="!",
         name="Eval User",
         city=city,
         address=default_addr,

@@ -21,6 +21,10 @@ export default function App() {
   if (joinMatch) {
     return <JoinGroupView code={joinMatch[1].toUpperCase()} />;
   }
+  return <GenieApp />;
+}
+
+function GenieApp() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [booting, setBooting] = useState(true);
   const [cart, setCart] = useState<CartData | null>(null);

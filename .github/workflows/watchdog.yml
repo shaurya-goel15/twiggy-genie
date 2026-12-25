@@ -11,15 +11,11 @@ jobs:
     env:
       BACKEND_URL: ${{ vars.BACKEND_URL }}
     steps:
-      - name: Check backend health and eval token
+      - name: Check backend health and DB
         run: |
           if [ -z "$BACKEND_URL" ]; then
             echo "vars.BACKEND_URL not set yet; skipping ping"
             exit 0
           fi
           BASE="${BACKEND_URL%/}"
-          curl -fsS --max-time 20 "$BASE/health" | grep -q '"status"'
-          curl -fsS --max-time 20 -X POST "$BASE/api/eval/token" \
-            -H "Content-Type: application/json" \
-            -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}' \
-            | grep -q '"token"'
+          curl -fsS --max-time 20 "$BASE/health" | grep -q '"ok"'

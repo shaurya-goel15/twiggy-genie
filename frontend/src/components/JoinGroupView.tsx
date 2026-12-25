@@ -11,6 +11,12 @@ interface GroupDish {
   eta_minutes: number;
 }
 
+interface IncompatibleItem {
+  dish_id: string;
+  name: string;
+  reason: string;
+}
+
 interface GroupState {
   group_code: string;
   host_name: string;
@@ -29,6 +35,7 @@ export function JoinGroupView({ code }: { code: string }) {
   const [allergens, setAllergens] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [incompatible, setIncompatible] = useState<IncompatibleItem[]>([]);
 
   useEffect(() => {
     api<GroupState>(`/api/group/${code}`)
@@ -42,11 +49,15 @@ export function JoinGroupView({ code }: { code: string }) {
     setBusy(true);
     setError("");
     try {
-      const res = await api<GroupState & { member_id: string }>(`/api/group/${code}/join`, {
-        method: "POST",
-        body: JSON.stringify({ name: name.trim(), diet, allergens }),
-      });
+      const res = await api<GroupState & { member_id: string; incompatible_items?: IncompatibleItem[] }>(
+        `/api/group/${code}/join`,
+        {
+          method: "POST",
+          body: JSON.stringify({ name: name.trim(), diet, allergens }),
+        }
+      );
       setMemberId(res.member_id);
+      setIncompatible(res.incompatible_items || []);
       setGroup(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to join group");
@@ -112,6 +123,13 @@ export function JoinGroupView({ code }: { code: string }) {
         {error && (
           <div role="alert" className="bg-red-50 border border-red-200 text-red-800 text-xs px-4 py-2.5 rounded-xl">
             {error}
+          </div>
+        )}
+
+        {incompatible.length > 0 && (
+          <div role="alert" className="bg-amber-50 border border-amber-200 text-amber-900 text-xs px-4 py-2.5 rounded-xl">
+            <strong>Heads up:</strong> Existing cart items conflict with the group&apos;s dietary rules (
+            {incompatible.map((i) => `${i.name}: ${i.reason}`).join("; ")}). Ask the host to swap or clear them.
           </div>
         )}
 

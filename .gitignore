@@ -1,5 +1,8 @@
 .env
+.env.*
+!.env.example
 backend/.env
+!backend/.env.example
 frontend/.env*
 __pycache__/
 *.pyc
@@ -14,3 +17,4 @@ dist/
 *.db-wal
 .agents/
 *.tsbuildinfo
+.neon

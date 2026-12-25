@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from fastapi import status
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -197,6 +197,12 @@ async def _validate_dish_for_user(
             f"Your profile budget is Rs.{user.budget}, so no paid order can be placed (lowest dish on Twiggy is Rs.92).",
             details={"budget": user.budget, "min_dish_price": 92},
         )
+    if user.budget < 92:
+        raise GuardrailError(
+            "UNFILLABLE_BUDGET",
+            f"Your profile budget is Rs.{user.budget}, which is below Twiggy's lowest-priced dish (Rs.92).",
+            details={"budget": user.budget, "min_dish_price": 92},
+        )
     if not rest.is_open:
         raise GuardrailError(
             "RESTAURANT_CLOSED",
@@ -368,6 +374,7 @@ async def svc_search_restaurants(
     has_dish_filters = any(v is not None for v in (max_price, max_eta_minutes, min_spice, max_spice)) or veg_only or bool(diet)
     results: list[tuple[tuple, dict[str, Any]]] = []
 
+    # shortcut: Python-side allergen/ETA filter holds at 3k dishes (<8ms); move allergens to Postgres JSONB operators above 50k dishes
     for r in restaurants:
         rest_score = _restaurant_match_score(query_tokens, r)
         safe_dishes: list[tuple[int, dict[str, Any]]] = []
@@ -590,6 +597,12 @@ async def svc_update_cart_item(db: AsyncSession, user: User, dish_id: str, quant
     if quantity <= 0:
         await db.delete(item)
     else:
+        dish = (await db.execute(select(Dish).where(Dish.id == item.dish_id))).scalar_one()
+        rest = (await db.execute(select(Restaurant).where(Restaurant.id == dish.restaurant_id))).scalar_one()
+        eff_diet, eff_allergens, _ = await _effective_group_constraints(db, user, cart)
+        await _validate_dish_for_user(
+            db, user, dish, rest, diet_override=eff_diet, allergens_override=eff_allergens
+        )
         item.quantity = quantity
     await db.flush()
 
@@ -1012,6 +1025,11 @@ async def svc_join_group(
     norm_allergens = normalize_allergens(allergens)
 
     cart, host = await _resolve_group_bundle(db, group_code)
+    member_count = (
+        await db.execute(select(func.count()).select_from(GroupMember).where(GroupMember.cart_id == cart.id))
+    ).scalar_one()
+    if member_count >= 20:
+        raise GuardrailError("GROUP_FULL", "This group order already has the maximum of 20 members.")
     member = GroupMember(cart_id=cart.id, name=clean_name[:80], diet=norm_diet, allergens=norm_allergens)
     db.add(member)
     await db.commit()

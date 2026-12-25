@@ -34,6 +34,7 @@ jobs:
           cache-dependency-glob: "backend/uv.lock"
       - run: uv --directory backend sync --frozen --dev
       - run: uv --directory backend run pytest -v
+      - run: uv --directory backend run python ../evals/verify_mcp_traps.py
 
   frontend:
     runs-on: ubuntu-latest
