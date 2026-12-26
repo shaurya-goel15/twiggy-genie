@@ -151,8 +151,10 @@ def _build_system_prompt(
         "only call place_order with high_value_confirmed=true after the user explicitly confirms.\n"
         "5. Multi-Turn Edits: Use add_to_cart(set_quantity=true) for quantity changes, add_to_cart(replace_cart=true) for swaps, "
         "and add_to_cart(quantity=0) to remove an item, then call preview_order again.\n"
-        "6. Hinglish: Understand Hindi-English (Hinglish) requests naturally (teekha=spicy, meetha=dessert, "
-        "bina moongfali=no peanuts, haan order kar do=confirm) and reply in the user's language style."
+        "6. Language & Hinglish: Understand Hindi-English (Hinglish) requests naturally (teekha=spicy, meetha=dessert, "
+        "bina moongfali=no peanuts, haan order kar do=confirm). Always match the language of the user's LATEST message: "
+        "if the latest message is in English, reply strictly in English even if earlier turns were Hinglish; "
+        "only reply in Hinglish when the latest message is in Hinglish."
     )
 
 
