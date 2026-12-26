@@ -11,13 +11,13 @@ AI-powered food ordering platform for 6 Indian cities (120 restaurants, 3,000 di
 - **M5 Code-Enforced Guardrails**: Allergen blocking, strict diet/Jain enforcement, zero/negative budget blocking, `> ₹2,000` explicit re-confirmation, untrusted vendor description sanitization, and same-turn `place_order` blocking.
 - **M6 Evals**: Reproducible 40-intent end-to-end eval suite (`evals/run_evals.py`) + 15-trap MCP verifier (`evals/verify_mcp_traps.py`).
 - **Good-to-Have & Bonuses**:
-  - **G1**: Streaming replies with expandable tool-call trace badges.
+  - **G1**: Streaming replies with human-readable action badges and expandable summaries.
   - **G2**: Preference memory (`GET /api/preferences`) surfacing past non-cancelled orders re-checked live against current diet/allergens/open status.
   - **G3**: Live order status updates pushed over SSE (`GET /api/events`).
-  - **Hinglish**: Understands Hindi-English queries (`teekha`, `meetha`, `bina pyaz`, `bina moongfali`, `jhinga`, `doodh`).
-  - **Voice Ordering**: Browser Web Speech API (`en-IN` / `hi-IN`) mic input and optional TTS replies.
-  - **Group Ordering (`/join/:code`)**: Host shares a link; guests join with their diet & allergens (cart enforces strictest diet + union of all allergens); host-only checkout.
-  - **Incognito-Safe**: Zero cookies (`Bearer` headers + `fetch()` SSE), works cleanly in strict Incognito windows.
+  - **Hinglish**: Understands Hindi-English queries (`teekha`, `meetha`, `bina pyaz`, `bina moongfali`, `jhinga`, `doodh`) and matches the latest message's language.
+  - **Voice Ordering**: Browser Web Speech API (`en-IN` / `hi-IN`) with Review/Auto send toggle and smooth TTS readout (cancels immediately on mute).
+  - **Group Ordering (`/join/:code`)**: Host shares a link; guests join with their diet & allergens (cart enforces strictest diet + union of all allergens); live polling, dish search, and host-only checkout.
+  - **UI & Accessibility**: Light/dark theme, FSSAI-style dietary seals, mobile Chat/Cart switcher, and Incognito-safe Bearer/SSE auth.
 
 ---
 
