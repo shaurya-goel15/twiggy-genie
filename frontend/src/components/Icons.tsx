@@ -54,7 +54,7 @@ export function ThemeButton({
       type="button"
       onClick={onToggle}
       aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-      className={`${sizeClass} rounded-lg border border-hairline text-ink-2 hover:text-ink hover:bg-subtle inline-flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
+      className={`${sizeClass} rounded-lg border border-hairline text-ink-2 hover:text-ink hover:bg-subtle inline-flex items-center justify-center transition-colors cursor-pointer active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent`}
     >
       {theme === "dark" ? <IconSun /> : <IconMoon />}
     </button>
@@ -80,7 +80,7 @@ export function AllergenChips({
               key={a}
               aria-pressed={active}
               onClick={() => onToggle(a)}
-              className={`min-h-10 sm:min-h-8 px-3 sm:px-2.5 rounded-md text-xs border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              className={`min-h-10 sm:min-h-8 px-3 sm:px-2.5 rounded-md text-xs border transition-colors cursor-pointer active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
                 active
                   ? "bg-ink border-ink text-surface font-medium"
                   : "bg-surface border-hairline text-ink-2 hover:bg-subtle"
@@ -111,10 +111,10 @@ export function DietarySeal({
     : "Vegetarian";
   const color =
     vegType === "nonveg"
-      ? "border-red-600 text-red-600"
+      ? "border-seal-nonveg text-seal-nonveg"
       : vegType === "egg"
-      ? "border-amber-600 text-amber-600"
-      : "border-emerald-700 text-emerald-700";
+      ? "border-seal-egg text-seal-egg"
+      : "border-seal-veg text-seal-veg";
 
   return (
     <span

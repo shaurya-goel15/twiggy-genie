@@ -376,14 +376,21 @@ async def test_agent_ambiguous_empty_cart_asks_question(
 async def test_review_regressions_turn2_injection_null_args_no_keys_and_mcp_budget(
     configured_app, rest_client: httpx.AsyncClient, monkeypatch
 ):
-    # 0. Derived agent tools contain all 8 MCP tools without ctx or anyOf null wrappers
+    # 0. Derived agent tools contain all 8 MCP tools without ctx or anyOf, and optional fields allow null for Groq
+    agent._cached_tools = None
     derived = await agent.get_agent_tools()
     assert len(derived) == 8
     for t in derived:
-        props = t["function"]["parameters"]["properties"]
+        params = t["function"]["parameters"]
+        req_set = set(params["required"])
+        props = params["properties"]
         assert "ctx" not in props
-        for p in props.values():
+        for k, p in props.items():
             assert "anyOf" not in p
+            if k in req_set:
+                assert isinstance(p["type"], str)
+            else:
+                assert isinstance(p["type"], list) and "null" in p["type"]
 
     # 1. REST /api/orders/latest returns 404 before any order exists
     headers = await _token(rest_client, diet="veg", city="Bengaluru", budget=800)
@@ -546,3 +553,52 @@ async def test_agent_final_round_emits_done_even_with_tool_calls(
     evts = _parse_sse(res.text)
     done = next(e for e in evts if e["type"] == "done")
     assert done["reply"] and done["provider"] == "gemini"
+
+
+async def test_agent_groq_tool_validation_400_retries_and_sanitizes_errors(
+    rest_client: httpx.AsyncClient, monkeypatch
+):
+    headers = await _token(rest_client, diet="veg", allergens=["gluten"], city="Bengaluru", budget=2000)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(agent, "GROQ_API_KEY", "test-groq")
+
+    temps: list[float] = []
+
+    async def fake_groq_retry(url, hdrs, body):
+        temps.append(body["temperature"])
+        if len(temps) == 1:
+            return httpx.Response(
+                400,
+                text='{"error":{"message":"Tool call validation failed: /cuisine : expected string, but got null","code":"tool_use_failed"}}',
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "I cannot recommend gluten dishes because gluten is blocked on your profile."}}]},
+        )
+
+    monkeypatch.setattr(agent, "_default_llm_post", fake_groq_retry)
+    ok_res = await rest_client.post(
+        "/api/chat",
+        headers=headers,
+        json={"messages": [{"role": "user", "content": "What do you have that is gluten filled?"}]},
+    )
+    assert temps == [0.2, 0.0]
+    done = next(e for e in _parse_sse(ok_res.text) if e["type"] == "done")
+    assert "gluten" in done["reply"].lower()
+
+    # Even if every provider returns 400, raw JSON is never leaked to the chat UI
+    async def always_400(url, hdrs, body):
+        return httpx.Response(400, text='{"error":{"message":"Tool call validation failed: raw internal dump"}}')
+
+    monkeypatch.setattr(agent, "_default_llm_post", always_400)
+    err_res = await rest_client.post(
+        "/api/chat",
+        headers=headers,
+        json={"messages": [{"role": "user", "content": "What do you have that is gluten filled?"}]},
+    )
+    err_evt = _parse_sse(err_res.text)[0]
+    assert err_evt["type"] == "error" and err_evt["error"] == "LLM_REQUEST_FAILED"
+    assert '{"error"' not in err_evt["message"] and "raw internal dump" not in err_evt["message"]
+

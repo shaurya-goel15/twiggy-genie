@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 import json
+import logging
 import os
 from typing import Any
 
@@ -38,6 +39,7 @@ from app.services import (
 LlmPostFn = Callable[[str, dict[str, str], dict[str, Any]], Awaitable[httpx.Response]]
 LLM_RETRY_BACKOFFS: tuple[float, ...] = (4.0, 8.0, 12.0)
 _cached_tools: list[dict[str, Any]] | None = None
+logger = logging.getLogger(__name__)
 
 
 def _compact_dish(d: dict[str, Any]) -> dict[str, Any]:
@@ -85,11 +87,16 @@ async def get_agent_tools() -> list[dict[str, Any]]:
     built: list[dict[str, Any]] = []
     for t in tools:
         schema = t.input_schema or {}
-        props = {
-            k: _clean_prop_schema(v)
-            for k, v in (schema.get("properties") or {}).items()
-            if k != "ctx"
-        }
+        required = [r for r in (schema.get("required") or []) if r != "ctx"]
+        req_set = set(required)
+        props: dict[str, Any] = {}
+        for k, v in (schema.get("properties") or {}).items():
+            if k == "ctx":
+                continue
+            cleaned = _clean_prop_schema(v)
+            if k not in req_set and isinstance(cleaned.get("type"), str):
+                cleaned["type"] = [cleaned["type"], "null"]
+            props[k] = cleaned
         built.append(
             {
                 "type": "function",
@@ -99,7 +106,7 @@ async def get_agent_tools() -> list[dict[str, Any]]:
                     "parameters": {
                         "type": "object",
                         "properties": props,
-                        "required": [r for r in (schema.get("required") or []) if r != "ctx"],
+                        "required": required,
                     },
                 },
             }
@@ -189,6 +196,7 @@ async def call_llm_with_fallback(
 
     post_fn = llm_post or _default_llm_post
     last_error = ""
+    saw_any_429 = False
     for attempt in range(len(LLM_RETRY_BACKOFFS) + 1):
         saw_429 = False
         retry_after: float | None = None
@@ -199,6 +207,12 @@ async def call_llm_with_fallback(
             headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
             try:
                 resp = await post_fn(url, headers, body)
+                if (
+                    resp.status_code == 400
+                    and tools
+                    and ("tool_use_failed" in resp.text or "Tool call validation failed" in resp.text)
+                ):
+                    resp = await post_fn(url, headers, {**body, "temperature": 0.0})
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_error = f"{name}: {exc}"
                 continue
@@ -206,6 +220,7 @@ async def call_llm_with_fallback(
                 last_error = f"{name} HTTP {resp.status_code}"
                 if resp.status_code == 429:
                     saw_429 = True
+                    saw_any_429 = True
                     ra = resp.headers.get("Retry-After")
                     if ra:
                         try:
@@ -214,11 +229,9 @@ async def call_llm_with_fallback(
                             pass
                 continue
             if resp.status_code >= 400:
-                raise GuardrailError(
-                    "LLM_REQUEST_FAILED",
-                    f"LLM provider '{name}' rejected request (HTTP {resp.status_code}): {resp.text[:250]}",
-                    http_status=502,
-                )
+                logger.warning("LLM provider %s HTTP %s: %s", name, resp.status_code, resp.text[:300])
+                last_error = f"{name} HTTP {resp.status_code}"
+                continue
             return resp.json(), name
 
         if saw_429 and attempt < len(LLM_RETRY_BACKOFFS):
@@ -226,10 +239,17 @@ async def call_llm_with_fallback(
             continue
         break
 
+    logger.warning("All configured LLM providers failed (%s)", last_error)
+    if saw_any_429:
+        raise GuardrailError(
+            "LLM_UNAVAILABLE",
+            "Genie is handling high traffic right now. Please try again in a few seconds.",
+            http_status=503,
+        )
     raise GuardrailError(
-        "LLM_UNAVAILABLE",
-        f"All configured LLM providers failed or rate-limited ({last_error}).",
-        http_status=503,
+        "LLM_REQUEST_FAILED",
+        "Genie hit a temporary AI service issue while processing that request. Please try sending your message again.",
+        http_status=502,
     )
 
 

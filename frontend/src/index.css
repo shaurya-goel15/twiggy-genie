@@ -1,3 +1,8 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: brand · redesign: full
+ * paper: oklch(98% 0.005 75) · accent: oklch(52% 0.16 40) · display: DM Sans · body: DM Sans
+ * nav: top bar · signature: live kitchen order ticket with diet and allergen check · states: default, hover, focus, active, disabled, loading, error
+ * axes: light/geometric-sans/warm · posture: restrained · contrast: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 · weakest: V, split sign-in is familiar; anchored left half in an interactive dataset order ticket with menu-level allergen filtering */
 @import "tailwindcss";
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
@@ -15,6 +20,13 @@
   --accent: #c2410c;
   --accent-hover: #9a3412;
   --accent-fg: #ffffff;
+  --status-error: #b91c1c;
+  --status-error-bg: #fef2f2;
+  --status-error-border: #fecaca;
+  --status-ok: #15803d;
+  --seal-veg: #15803d;
+  --seal-egg: #b45309;
+  --seal-nonveg: #b91c1c;
 }
 
 :root[data-theme="dark"] {
@@ -31,6 +43,13 @@
   --accent: #ea580c;
   --accent-hover: #f97316;
   --accent-fg: #ffffff;
+  --status-error: #fca5a5;
+  --status-error-bg: #2c1517;
+  --status-error-border: #5c2327;
+  --status-ok: #4ade80;
+  --seal-veg: #4ade80;
+  --seal-egg: #fbbf24;
+  --seal-nonveg: #f87171;
 }
 
 @theme {
@@ -48,9 +67,21 @@
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
   --color-accent-fg: var(--accent-fg);
+  --color-danger: var(--status-error);
+  --color-danger-bg: var(--status-error-bg);
+  --color-danger-line: var(--status-error-border);
+  --color-ok: var(--status-ok);
+  --color-seal-veg: var(--seal-veg);
+  --color-seal-egg: var(--seal-egg);
+  --color-seal-nonveg: var(--seal-nonveg);
 }
 
 @layer base {
+  html,
+  body {
+    overflow-x: clip;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: var(--bg-canvas);
@@ -58,11 +89,27 @@
     scrollbar-color: var(--border-strong) transparent;
   }
 
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
   button,
   input,
   select {
     font-family: inherit;
     caret-color: var(--accent);
+  }
+
+  button:disabled,
+  input:disabled,
+  select:disabled,
+  textarea:disabled {
+    cursor: not-allowed;
   }
 
   ::selection {
