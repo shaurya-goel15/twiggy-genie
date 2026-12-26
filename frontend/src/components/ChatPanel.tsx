@@ -31,6 +31,34 @@ const TOOL_LABELS: Record<string, { running: string; ok: string; blocked: string
   cancel_order: { running: "Cancelling order…", ok: "Order cancelled", blocked: "Could not cancel" },
 };
 
+function summarizeTool(t: ToolTrace): string {
+  if (t.ok === undefined) return "Working…";
+  const r = (t.result || {}) as Record<string, unknown>;
+  if (!t.ok) return String(r.message || "Blocked by your dietary or budget rules.");
+  if (t.name === "search_restaurants") {
+    const q = t.args.query ? ` for "${String(t.args.query)}"` : "";
+    const floor = r.cheapest_safe_price ? ` · From ₹${String(r.cheapest_safe_price)}` : "";
+    return `Found ${Number(r.count || 0)} restaurant(s)${q}${floor}`;
+  }
+  if (t.name === "get_menu") {
+    const rest = (r.restaurant || {}) as Record<string, unknown>;
+    const dishes = (r.dishes || []) as unknown[];
+    return `${String(rest.name || "Menu")} · ${dishes.length} safe dish(es) shown`;
+  }
+  if (t.name === "view_cart" || t.name === "add_to_cart" || t.name === "preview_order") {
+    const items = (r.items || []) as unknown[];
+    if (items.length === 0) return `Cart is empty · Budget ₹${String(r.budget ?? 500)}`;
+    const rest = (r.restaurant || {}) as Record<string, unknown>;
+    const eta = r.eta_minutes ? ` · ~${String(r.eta_minutes)} min` : "";
+    return `${String(rest.name || "Cart")} · ${items.length} item(s) · ₹${String(r.total ?? 0)}${eta}`;
+  }
+  if (t.name === "place_order" || t.name === "track_order" || t.name === "cancel_order") {
+    const cid = String(r.confirmation_id || "").slice(0, 8).toUpperCase();
+    return `Order${cid ? ` #${cid}` : ""} · ${String(r.status || "")} · ${String(r.restaurant_name || "")} · ₹${String(r.total ?? 0)}`;
+  }
+  return "Completed.";
+}
+
 interface ChatPanelProps {
   messages: ChatMessage[];
   usuals: UsualOrder[];
@@ -184,9 +212,9 @@ export function ChatPanel({
                           <span>{badgeText}</span>
                         </button>
                         {isOpen && (
-                          <pre className="mt-1.5 p-3 rounded-lg bg-stone-900 text-stone-100 text-[11px] font-mono overflow-auto max-h-60 max-w-lg leading-relaxed">
-                            {JSON.stringify({ args: t.args, result: t.result }, null, 2)}
-                          </pre>
+                          <div className="mt-1.5 px-3 py-2 rounded-lg bg-subtle border border-hairline text-xs text-ink-2 max-w-md">
+                            {summarizeTool(t)}
+                          </div>
                         )}
                       </div>
                     );
