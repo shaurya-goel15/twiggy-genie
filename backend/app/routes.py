@@ -70,7 +70,7 @@ class GroupJoinRequest(BaseModel):
 class GroupAddItemRequest(BaseModel):
     member_id: str
     dish_id: str
-    quantity: int = Field(default=1, ge=1, le=50)
+    quantity: int = Field(default=1, ge=0, le=50)
 
 
 @commerce_router.get("/restaurants")

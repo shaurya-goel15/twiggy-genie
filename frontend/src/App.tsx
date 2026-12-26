@@ -3,9 +3,13 @@ import {
   api,
   CartData,
   clearToken,
+  getInitialTheme,
   getToken,
   OrderData,
+  OrderPreviewData,
+  setAppTheme,
   streamSse,
+  ThemeMode,
   ToolTrace,
   UserProfile,
   UsualOrder,
@@ -17,14 +21,17 @@ import { JoinGroupView } from "./components/JoinGroupView";
 import { ProfileBar } from "./components/ProfileBar";
 
 export default function App() {
+  const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
+  const toggleTheme = () => setTheme((prev) => setAppTheme(prev === "dark" ? "light" : "dark"));
+
   const joinMatch = window.location.pathname.match(/^\/join\/([A-Za-z0-9]+)$/i);
   if (joinMatch) {
-    return <JoinGroupView code={joinMatch[1].toUpperCase()} />;
+    return <JoinGroupView code={joinMatch[1].toUpperCase()} theme={theme} onToggleTheme={toggleTheme} />;
   }
-  return <GenieApp />;
+  return <GenieApp theme={theme} onToggleTheme={toggleTheme} />;
 }
 
-function GenieApp() {
+function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: () => void }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [booting, setBooting] = useState(true);
   const [cart, setCart] = useState<CartData | null>(null);
@@ -33,11 +40,13 @@ function GenieApp() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
-  const [needsConfirm, setNeedsConfirm] = useState(false);
-  const [highValueConfirm, setHighValueConfirm] = useState(false);
+  const [pendingPreview, setPendingPreview] = useState<OrderPreviewData | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [mobileTab, setMobileTab] = useState<"chat" | "cart">("chat");
   const [actionError, setActionError] = useState("");
   const messagesRef = useRef<ChatMessage[]>([]);
   messagesRef.current = messages;
+  const chatAbortRef = useRef<AbortController | null>(null);
 
   const userId = user?.id ?? null;
 
@@ -52,6 +61,15 @@ function GenieApp() {
     setUsuals(p.usuals);
   }, []);
 
+  async function runAction(fallback: string, fn: () => Promise<void>) {
+    setActionError("");
+    try {
+      await fn();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : fallback);
+    }
+  }
+
   useEffect(() => {
     if (!getToken()) {
       setBooting(false);
@@ -65,6 +83,8 @@ function GenieApp() {
       .catch(() => clearToken())
       .finally(() => setBooting(false));
   }, [refreshWorkspace]);
+
+  useEffect(() => () => chatAbortRef.current?.abort(), []);
 
   useEffect(() => {
     if (!userId) return;
@@ -82,13 +102,11 @@ function GenieApp() {
                 setSseConnected(true);
               } else if (evt.type === "cart_updated" && evt.cart) {
                 setCart(evt.cart as CartData);
-                setNeedsConfirm(false);
-                setHighValueConfirm(false);
+                setPendingPreview(null);
               } else if (evt.type === "order_created" && evt.order) {
                 const ord = evt.order as OrderData;
                 setOrders((prev) => [ord, ...prev.filter((x) => x.id !== ord.id)]);
-                setNeedsConfirm(false);
-                setHighValueConfirm(false);
+                setPendingPreview(null);
                 void refreshWorkspace();
               } else if (evt.type === "order_status" && evt.order_id && evt.status) {
                 const oid = String(evt.order_id);
@@ -99,7 +117,7 @@ function GenieApp() {
                   {
                     id: `st_${Date.now()}_${Math.random()}`,
                     role: "status",
-                    content: `Order ${oid.slice(0, 8)} update: ${st.replaceAll("_", " ")}`,
+                    content: `Order ${oid.slice(0, 8)} update: ${st.replaceAll("_", " ").toLowerCase()}`,
                   },
                 ]);
               }
@@ -121,35 +139,56 @@ function GenieApp() {
     };
   }, [userId, refreshWorkspace]);
 
-  async function handleUpdateProfile(patch: Partial<UserProfile>) {
-    setActionError("");
-    try {
-      const updated = await api<UserProfile>("/api/profile", {
-        method: "PATCH",
-        body: JSON.stringify(patch),
-      });
-      setUser(updated);
-      setNeedsConfirm(false);
-      setHighValueConfirm(false);
-      await refreshWorkspace();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to update profile");
-    }
-  }
-
   function handleLogout() {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
     clearToken();
     setUser(null);
     setCart(null);
     setOrders([]);
     setUsuals([]);
     setMessages([]);
-    setNeedsConfirm(false);
-    setHighValueConfirm(false);
+    setPendingPreview(null);
+    setStreaming(false);
     setActionError("");
   }
 
+  function handleStopStream() {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    setStreaming(false);
+  }
+
+  async function handleConfirmOrder() {
+    if (!pendingPreview || confirmBusy) return;
+    setConfirmBusy(true);
+    await runAction("Failed to place order", async () => {
+      const ord = await api<OrderData>("/api/orders", {
+        method: "POST",
+        body: JSON.stringify({
+          confirmation_id: pendingPreview.confirmation_id,
+          high_value_confirmed: pendingPreview.high_value_ack_required,
+        }),
+      });
+      setPendingPreview(null);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `ord_${Date.now()}`,
+          role: "status",
+          content: `Order placed at ${ord.restaurant_name} · ₹${ord.total} · ~${ord.eta_minutes} min`,
+        },
+      ]);
+      await refreshWorkspace();
+    });
+    setConfirmBusy(false);
+  }
+
   async function handleSend(text: string) {
+    chatAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    chatAbortRef.current = ctrl;
+
     const userMsg: ChatMessage = { id: `u_${Date.now()}`, role: "user", content: text };
     const assistantId = `a_${Date.now() + 1}`;
     const history = [...messagesRef.current, userMsg]
@@ -159,8 +198,7 @@ function GenieApp() {
 
     setMessages((prev) => [...prev, userMsg, { id: assistantId, role: "assistant", content: "", tools: [] }]);
     setStreaming(true);
-    setNeedsConfirm(false);
-    setHighValueConfirm(false);
+    setPendingPreview(null);
 
     try {
       await streamSse(
@@ -181,11 +219,9 @@ function GenieApp() {
             const ok = Boolean(evt.ok);
             const res = evt.result as Record<string, unknown> | undefined;
             if (evt.name === "preview_order" && ok && res) {
-              setNeedsConfirm(true);
-              setHighValueConfirm(Boolean(res.high_value_ack_required));
+              setPendingPreview(res as unknown as OrderPreviewData);
             } else if (evt.name === "place_order" && ok) {
-              setNeedsConfirm(false);
-              setHighValueConfirm(false);
+              setPendingPreview(null);
             }
             setMessages((prev) =>
               prev.map((m) =>
@@ -217,26 +253,39 @@ function GenieApp() {
               )
             );
           }
-        }
+        },
+        ctrl.signal
       );
       await refreshWorkspace();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to reach Genie";
+      const msg =
+        err instanceof DOMException && err.name === "AbortError"
+          ? "Stopped."
+          : err instanceof Error
+          ? err.message
+          : "Failed to reach Genie";
       setMessages((prev) =>
-        prev.map((m) => (m.id === assistantId ? { ...m, content: msg } : m))
+        prev.map((m) => (m.id === assistantId && (!m.content || msg !== "Stopped.") ? { ...m, content: msg } : m))
       );
     } finally {
+      if (chatAbortRef.current === ctrl) chatAbortRef.current = null;
       setStreaming(false);
     }
   }
 
   if (booting) {
-    return <div className="min-h-screen flex items-center justify-center text-sm text-stone-500">Loading...</div>;
+    return (
+      <main className="min-h-dvh flex items-center justify-center text-sm text-ink-muted bg-canvas">
+        Loading Twiggy Genie…
+      </main>
+    );
   }
 
   if (!user) {
     return (
       <AuthView
+        theme={theme}
+        onToggleTheme={onToggleTheme}
         onAuthenticated={(u) => {
           setUser(u);
           void refreshWorkspace();
@@ -245,79 +294,119 @@ function GenieApp() {
     );
   }
 
+  const cartCount = (cart?.items || []).reduce((acc, i) => acc + i.quantity, 0);
+
   return (
-    <div className="h-screen flex flex-col bg-stone-50">
+    <div className="min-h-dvh lg:h-dvh flex flex-col bg-canvas text-ink">
       <ProfileBar
         user={user}
+        theme={theme}
         sseConnected={sseConnected}
-        onUpdate={handleUpdateProfile}
+        onToggleTheme={onToggleTheme}
+        onUpdate={(patch) =>
+          runAction("Failed to update profile", async () => {
+            const updated = await api<UserProfile>("/api/profile", {
+              method: "PATCH",
+              body: JSON.stringify(patch),
+            });
+            setUser(updated);
+            setPendingPreview(null);
+            await refreshWorkspace();
+          })
+        }
         onLogout={handleLogout}
       />
+
       {actionError && (
-        <div className="bg-red-50 border-b border-red-200 px-4 py-1.5 text-xs text-red-700 flex items-center justify-between">
+        <div
+          role="alert"
+          className="bg-red-500/10 border-b border-red-500/30 px-6 py-2 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-3"
+        >
           <span>{actionError}</span>
-          <button type="button" onClick={() => setActionError("")} className="font-semibold underline cursor-pointer">
+          <button type="button" onClick={() => setActionError("")} className="font-medium underline cursor-pointer shrink-0">
             Dismiss
           </button>
         </div>
       )}
-      <main className="flex-1 min-h-0 max-w-7xl w-full mx-auto p-4 grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="lg:col-span-2 min-h-0">
+
+      <div className="lg:hidden px-4 pt-3">
+        <div role="tablist" aria-label="Workspace view" className="grid grid-cols-2 p-1 rounded-lg bg-subtle border border-hairline">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "chat"}
+            onClick={() => setMobileTab("chat")}
+            className={`min-h-10 rounded-md text-sm font-medium transition-colors cursor-pointer ${
+              mobileTab === "chat" ? "bg-surface text-ink" : "text-ink-2"
+            }`}
+          >
+            Chat
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "cart"}
+            onClick={() => setMobileTab("cart")}
+            className={`min-h-10 rounded-md text-sm font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+              mobileTab === "cart" ? "bg-surface text-ink" : "text-ink-2"
+            }`}
+          >
+            <span>Cart & Orders</span>
+            {cartCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-accent text-accent-fg font-mono text-[11px] tabular-nums">
+                {cartCount}
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      <main className="flex-1 lg:min-h-0 max-w-[1440px] w-full mx-auto p-4 lg:p-5 grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className={`${mobileTab === "chat" ? "block" : "hidden lg:block"} lg:col-span-2 lg:min-h-0 min-h-[70dvh]`}>
           <ChatPanel
             messages={messages}
             usuals={usuals}
             streaming={streaming}
-            needsConfirmation={needsConfirm}
-            highValueConfirm={highValueConfirm}
+            pendingPreview={pendingPreview}
+            confirmBusy={confirmBusy}
             onSend={(t) => void handleSend(t)}
+            onStopStream={handleStopStream}
+            onConfirmOrder={() => void handleConfirmOrder()}
           />
         </div>
-        <div className="min-h-0">
+        <div className={`${mobileTab === "cart" ? "block" : "hidden lg:block"} lg:min-h-0`}>
           <CartOrderDrawer
             cart={cart}
             orders={orders}
-            onSetQty={async (dishId, qty) => {
-              setActionError("");
-              try {
-                const updated = await api<CartData>(`/api/cart/items/${dishId}`, {
-                  method: "PATCH",
-                  body: JSON.stringify({ quantity: qty }),
-                });
-                setCart(updated);
-                setNeedsConfirm(false);
-                setHighValueConfirm(false);
-              } catch (err) {
-                setActionError(err instanceof Error ? err.message : "Failed to update cart");
-              }
-            }}
-            onClearCart={async () => {
-              setActionError("");
-              try {
+            onSetQty={(dishId, qty) =>
+              runAction("Failed to update cart", async () => {
+                setCart(
+                  await api<CartData>(`/api/cart/items/${dishId}`, {
+                    method: "PATCH",
+                    body: JSON.stringify({ quantity: qty }),
+                  })
+                );
+                setPendingPreview(null);
+              })
+            }
+            onClearCart={() =>
+              runAction("Failed to clear cart", async () => {
                 setCart(await api<CartData>("/api/cart", { method: "DELETE" }));
-                setNeedsConfirm(false);
-                setHighValueConfirm(false);
-              } catch (err) {
-                setActionError(err instanceof Error ? err.message : "Failed to clear cart");
-              }
-            }}
-            onStartGroup={async () => {
-              setActionError("");
-              try {
+                setPendingPreview(null);
+              })
+            }
+            onStartGroup={() =>
+              runAction("Failed to start group order", async () => {
                 await api<{ group_code: string }>("/api/cart/group", { method: "POST" });
                 await refreshWorkspace();
-              } catch (err) {
-                setActionError(err instanceof Error ? err.message : "Failed to start group order");
-              }
-            }}
-            onCancelOrder={async (oid) => {
-              setActionError("");
-              try {
+              })
+            }
+            onCancelOrder={(oid) =>
+              runAction("Failed to cancel order", async () => {
                 const ord = await api<OrderData>(`/api/orders/${oid}/cancel`, { method: "POST" });
                 setOrders((prev) => prev.map((x) => (x.id === oid ? ord : x)));
-              } catch (err) {
-                setActionError(err instanceof Error ? err.message : "Failed to cancel order");
-              }
-            }}
+              })
+            }
           />
         </div>
       </main>

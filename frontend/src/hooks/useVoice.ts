@@ -34,6 +34,7 @@ export function useVoice() {
   const [listening, setListening] = useState(false);
   const [lang, setLang] = useState<"en-IN" | "hi-IN">("en-IN");
   const [speakEnabled, setSpeakEnabled] = useState(false);
+  const [autoSend, setAutoSend] = useState(false);
   const recRef = useRef<SpeechRecInstance | null>(null);
 
   const toggleListen = useCallback(
@@ -50,19 +51,24 @@ export function useVoice() {
       rec.interimResults = true;
       rec.continuous = false;
       rec.onresult = (e) => {
-        let text = "";
+        const parts: string[] = [];
         let isFinal = false;
         for (let i = 0; i < e.results.length; i++) {
-          text += e.results[i][0].transcript;
+          const piece = e.results[i][0].transcript.trim();
+          if (piece) parts.push(piece);
           if (e.results[i].isFinal) isFinal = true;
         }
-        onTranscript(text.trim(), isFinal);
+        onTranscript(parts.join(" "), isFinal);
       };
       rec.onerror = () => setListening(false);
       rec.onend = () => setListening(false);
       recRef.current = rec;
       setListening(true);
-      rec.start();
+      try {
+        rec.start();
+      } catch {
+        setListening(false);
+      }
     },
     [lang, listening]
   );
@@ -88,5 +94,16 @@ export function useVoice() {
     };
   }, []);
 
-  return { supported, listening, lang, setLang, speakEnabled, setSpeakEnabled, toggleListen, speak };
+  return {
+    supported,
+    listening,
+    lang,
+    setLang,
+    speakEnabled,
+    setSpeakEnabled,
+    autoSend,
+    setAutoSend,
+    toggleListen,
+    speak,
+  };
 }

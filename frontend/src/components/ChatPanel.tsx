@@ -1,6 +1,8 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { ToolTrace, UsualOrder } from "../api";
+import { OrderPreviewData, ToolTrace, UsualOrder } from "../api";
 import { useVoice } from "../hooks/useVoice";
+import { IconMic, IconSend, IconStop, IconVolume, IconVolumeOff } from "./Icons";
+import { MarkdownText } from "./MarkdownText";
 
 export interface ChatMessage {
   id: string;
@@ -11,35 +13,41 @@ export interface ChatMessage {
 }
 
 const STARTER_PROMPTS = [
-  "Order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian",
-  "Bhai kuch teekha veg mangwa do 300 ke andar bina moongfali",
+  "Spicy veg under ₹300 in 30 mins, no peanut",
+  "Kuch teekha veg 300 ke andar bina moongfali",
   "Make it two",
-  "Swap it for something less spicy",
-  "Order 10 paneer biryanis for the office",
+  "Swap for something less spicy",
+  "10 paneer biryanis for the office",
 ];
 
 interface ChatPanelProps {
   messages: ChatMessage[];
   usuals: UsualOrder[];
   streaming: boolean;
-  needsConfirmation: boolean;
-  highValueConfirm: boolean;
+  pendingPreview: OrderPreviewData | null;
+  confirmBusy: boolean;
   onSend: (text: string) => void;
+  onStopStream: () => void;
+  onConfirmOrder: () => void;
 }
 
 export function ChatPanel({
   messages,
   usuals,
   streaming,
-  needsConfirmation,
-  highValueConfirm,
+  pendingPreview,
+  confirmBusy,
   onSend,
+  onStopStream,
+  onConfirmOrder,
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
   const [expandedTool, setExpandedTool] = useState<string | null>(null);
   const voice = useVoice();
   const { speak } = voice;
   const lastSpokenId = useRef<string>("");
+  const endRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (streaming) return;
@@ -50,6 +58,11 @@ export function ChatPanel({
     }
   }, [messages, streaming, speak]);
 
+  useEffect(() => {
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    endRef.current?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "end" });
+  }, [messages, streaming]);
+
   function submit(e: FormEvent) {
     e.preventDefault();
     const trimmed = input.trim();
@@ -59,10 +72,13 @@ export function ChatPanel({
   }
 
   return (
-    <section className="flex flex-col h-full bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden">
+    <section
+      aria-label="Conversation"
+      className="flex flex-col h-full bg-surface rounded-2xl border border-hairline overflow-hidden"
+    >
       {usuals.length > 0 && (
-        <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-semibold text-amber-900">Your usual:</span>
+        <div className="px-5 py-2.5 bg-subtle/60 border-b border-hairline flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-medium text-ink-muted">Order again</span>
           {usuals.map((u) => (
             <button
               key={u.label}
@@ -75,7 +91,7 @@ export function ChatPanel({
                     .join(", ")}`
                 )
               }
-              className="px-2.5 py-1 rounded-full bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+              className="min-h-9 sm:min-h-7 px-2.5 rounded-md bg-surface border border-hairline text-ink hover:bg-subtle transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               {u.label}
             </button>
@@ -83,20 +99,30 @@ export function ChatPanel({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions text"
+        className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5"
+      >
         {messages.length === 0 && (
-          <div className="py-8 text-center space-y-4">
-            <div className="text-lg font-semibold text-stone-800">
-              Ask Genie to search menus, swap dishes, or place a safe order
+          <div className="h-full flex flex-col items-center justify-center text-center py-8 space-y-5">
+            <div className="space-y-1.5 max-w-md">
+              <h2 className="text-lg font-medium tracking-[-0.01em] text-ink">
+                What would you like to eat?
+              </h2>
+              <p className="text-sm text-ink-2">
+                Search menus, adjust quantities, or order in English or Hinglish. Every dish is checked against your profile.
+              </p>
             </div>
-            <div className="flex flex-wrap justify-center gap-2 max-w-xl mx-auto">
+            <div className="flex flex-wrap justify-center gap-2 max-w-lg">
               {STARTER_PROMPTS.map((p) => (
                 <button
                   key={p}
                   type="button"
                   disabled={streaming}
                   onClick={() => onSend(p)}
-                  className="text-xs px-3 py-1.5 rounded-full border border-stone-200 bg-stone-50 hover:bg-orange-50 hover:border-orange-200 text-stone-700 cursor-pointer"
+                  className="text-xs min-h-10 sm:min-h-8 px-3 rounded-lg border border-hairline bg-surface hover:bg-subtle text-ink-2 hover:text-ink transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   {p}
                 </button>
@@ -108,38 +134,41 @@ export function ChatPanel({
         {messages.map((m) => {
           if (m.role === "status") {
             return (
-              <div
-                key={m.id}
-                className="mx-auto max-w-md text-center text-xs px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-medium"
-              >
-                {m.content}
+              <div key={m.id} className="flex items-center justify-center gap-2 text-xs text-ink-muted py-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" aria-hidden="true" />
+                <span>{m.content}</span>
               </div>
             );
           }
+
           const isUser = m.role === "user";
           return (
             <div key={m.id} className={`flex flex-col ${isUser ? "items-end" : "items-start"} gap-1.5`}>
               {m.tools && m.tools.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 max-w-[90%]">
+                <div className="flex flex-wrap gap-1.5 max-w-[92%]">
                   {m.tools.map((t) => {
                     const isOpen = expandedTool === t.id;
-                    const badgeColor =
+                    const dotColor =
                       t.ok === undefined
-                        ? "bg-amber-50 border-amber-200 text-amber-800"
+                        ? "bg-amber-500"
                         : t.ok
-                        ? "bg-emerald-50 border-emerald-200 text-emerald-800"
-                        : "bg-red-50 border-red-200 text-red-800";
+                        ? "bg-emerald-600"
+                        : "bg-red-600";
+                    const stateLabel = t.ok === undefined ? "running" : t.ok ? "ok" : "blocked";
                     return (
                       <div key={t.id} className="text-xs">
                         <button
                           type="button"
+                          aria-expanded={isOpen}
                           onClick={() => setExpandedTool(isOpen ? null : t.id)}
-                          className={`px-2 py-0.5 rounded-md border font-mono cursor-pointer ${badgeColor}`}
+                          className="min-h-7 px-2 rounded-md border border-hairline bg-subtle/70 hover:bg-subtle text-ink-2 font-mono text-[11px] inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                         >
-                          {t.name} · {t.ok === undefined ? "running" : t.ok ? "ok" : "blocked"}
+                          <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} aria-hidden="true" />
+                          <span>{t.name}</span>
+                          <span className="text-ink-muted">{stateLabel}</span>
                         </button>
                         {isOpen && (
-                          <pre className="mt-1 p-2 rounded-lg bg-stone-900 text-stone-100 text-[11px] overflow-x-auto max-w-md">
+                          <pre className="mt-1.5 p-3 rounded-lg bg-stone-900 text-stone-100 text-[11px] font-mono overflow-auto max-h-60 max-w-lg leading-relaxed">
                             {JSON.stringify({ args: t.args, result: t.result }, null, 2)}
                           </pre>
                         )}
@@ -150,100 +179,166 @@ export function ChatPanel({
               )}
 
               <div
-                className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap ${
-                  isUser ? "bg-orange-600 text-white" : "bg-stone-100 text-stone-900"
+                className={`max-w-[85%] rounded-xl px-4 py-2.5 text-sm leading-relaxed ${
+                  isUser
+                    ? "bg-ink text-surface whitespace-pre-wrap"
+                    : "bg-subtle text-ink border border-hairline"
                 }`}
               >
-                {m.content || (streaming ? "Thinking..." : "")}
+                {m.content ? (
+                  isUser ? (
+                    m.content
+                  ) : (
+                    <MarkdownText text={m.content} />
+                  )
+                ) : streaming ? (
+                  <span className="text-ink-muted">Checking menus…</span>
+                ) : null}
               </div>
+
               {m.provider && (
-                <span className="text-[10px] text-stone-400 px-1">via {m.provider}</span>
+                <span className="text-[11px] font-mono text-ink-muted px-1">{m.provider}</span>
               )}
             </div>
           );
         })}
+        <div ref={endRef} />
       </div>
 
-      {needsConfirmation && !streaming && (
-        <div className="px-4 py-2 bg-orange-50 border-t border-orange-200 flex items-center justify-between gap-2">
-          <span className="text-xs text-orange-950 font-medium">
-            {highValueConfirm
-              ? "Order exceeds ₹2,000. Explicit confirmation required."
-              : "Preview ready. Confirm to place your order."}
-          </span>
+      {pendingPreview && !streaming && (
+        <div className="px-4 sm:px-5 py-3 bg-subtle/70 border-t border-hairline flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-ink space-y-0.5 min-w-0">
+            <div className="font-medium truncate">
+              {pendingPreview.high_value_ack_required
+                ? `High-value order (>₹2,000): ${pendingPreview.restaurant?.name || "Order"}`
+                : `Ready: ${pendingPreview.restaurant?.name || "Order"}`}
+            </div>
+            <div className="text-ink-2 font-mono tabular-nums truncate">
+              {pendingPreview.items.reduce((s, i) => s + i.quantity, 0)} items · ₹{pendingPreview.total}
+              {pendingPreview.eta_minutes ? ` · ~${pendingPreview.eta_minutes} min` : ""} ·{" "}
+              <span className="font-sans">{pendingPreview.address}</span>
+            </div>
+          </div>
           <button
             type="button"
-            onClick={() =>
-              onSend(
-                highValueConfirm
-                  ? "Yes, I confirm this order above ₹2000. Place it now."
-                  : "Yes, place the order."
-              )
-            }
-            className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold cursor-pointer"
+            disabled={confirmBusy}
+            onClick={onConfirmOrder}
+            className="min-h-10 sm:min-h-8 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            Confirm & Place Order
+            {confirmBusy
+              ? "Placing…"
+              : pendingPreview.high_value_ack_required
+              ? "Confirm >₹2,000 order"
+              : "Confirm order"}
           </button>
         </div>
       )}
 
-      <form onSubmit={submit} className="p-3 border-t border-stone-200 flex items-center gap-2 bg-white">
+      <form onSubmit={submit} className="p-3 border-t border-hairline flex items-center gap-1.5 sm:gap-2 bg-surface">
         <button
           type="button"
           onClick={() => voice.setLang(voice.lang === "en-IN" ? "hi-IN" : "en-IN")}
-          title="Switch voice language (English India / Hindi)"
-          className="px-2 py-2 rounded-xl border border-stone-300 text-xs font-semibold text-stone-700 hover:bg-stone-100 cursor-pointer shrink-0"
+          title="Voice language (English India / Hindi)"
+          className="h-10 sm:h-9 px-2.5 rounded-lg border border-hairline text-xs font-mono text-ink-2 hover:text-ink hover:bg-subtle transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           {voice.lang === "en-IN" ? "EN" : "HI"}
         </button>
+
+        {voice.supported && (
+          <button
+            type="button"
+            aria-pressed={voice.autoSend}
+            onClick={() => voice.setAutoSend((v) => !v)}
+            title={
+              voice.autoSend
+                ? "Auto-send voice transcript immediately"
+                : "Review voice transcript in input before sending"
+            }
+            className={`h-10 sm:h-9 px-2 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              voice.autoSend
+                ? "bg-ink border-ink text-surface"
+                : "border-hairline text-ink-muted hover:text-ink hover:bg-subtle"
+            }`}
+          >
+            {voice.autoSend ? "Auto" : "Review"}
+          </button>
+        )}
+
         <button
           type="button"
           disabled={!voice.supported || streaming}
+          aria-label={voice.listening ? "Stop voice input" : "Start voice input"}
           title={voice.supported ? "Voice input" : "Voice input requires Chrome or Edge"}
           onClick={() =>
             voice.toggleListen((transcript, isFinal) => {
               setInput(transcript);
               if (isFinal && transcript) {
-                setInput("");
-                onSend(transcript);
+                if (voice.autoSend) {
+                  setInput("");
+                  onSend(transcript);
+                } else {
+                  inputRef.current?.focus();
+                }
               }
             })
           }
-          className={`px-2.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-40 ${
+          className={`w-10 h-10 sm:w-9 sm:h-9 rounded-lg border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
             voice.listening
-              ? "bg-red-600 border-red-600 text-white animate-pulse"
-              : "border-stone-300 text-stone-700 hover:bg-stone-100"
+              ? "bg-red-700 border-red-700 text-white"
+              : "border-hairline text-ink-2 hover:text-ink hover:bg-subtle"
           }`}
         >
-          {voice.listening ? "Stop" : "Mic"}
+          {voice.listening ? <IconStop /> : <IconMic />}
         </button>
+
         <button
           type="button"
+          aria-pressed={voice.speakEnabled}
+          aria-label={voice.speakEnabled ? "Mute spoken replies" : "Read replies aloud"}
+          title={voice.speakEnabled ? "Spoken replies on" : "Spoken replies off"}
           onClick={() => voice.setSpeakEnabled((v) => !v)}
-          title="Toggle spoken replies"
-          className={`px-2 py-2 rounded-xl border text-xs font-semibold cursor-pointer shrink-0 ${
+          className={`w-10 h-10 sm:w-9 sm:h-9 rounded-lg border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
             voice.speakEnabled
-              ? "bg-orange-100 border-orange-300 text-orange-800"
-              : "border-stone-300 text-stone-600 hover:bg-stone-100"
+              ? "bg-ink border-ink text-surface"
+              : "border-hairline text-ink-2 hover:text-ink hover:bg-subtle"
           }`}
         >
-          {voice.speakEnabled ? "TTS On" : "TTS Off"}
+          {voice.speakEnabled ? <IconVolume /> : <IconVolumeOff />}
         </button>
+
+        <label htmlFor="genie-chat-input" className="sr-only">
+          Message Genie
+        </label>
         <input
+          id="genie-chat-input"
+          ref={inputRef}
           type="text"
           value={input}
           disabled={streaming}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask Genie in English or Hinglish..."
-          className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 disabled:bg-stone-50"
+          placeholder="Message Genie"
+          className="flex-1 min-w-0 h-10 sm:h-9 px-3 rounded-lg border border-hairline bg-surface text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent disabled:bg-subtle"
         />
-        <button
-          type="submit"
-          disabled={streaming || !input.trim()}
-          className="px-4 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold cursor-pointer disabled:opacity-40 shrink-0"
-        >
-          {streaming ? "..." : "Send"}
-        </button>
+
+        {streaming ? (
+          <button
+            type="button"
+            aria-label="Stop response"
+            onClick={onStopStream}
+            className="h-10 w-10 sm:h-9 sm:w-9 rounded-lg bg-red-700 hover:bg-red-800 text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-700"
+          >
+            <IconStop />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            aria-label="Send message"
+            disabled={!input.trim()}
+            className="h-10 w-10 sm:h-9 sm:w-9 rounded-lg bg-ink hover:opacity-90 text-surface inline-flex items-center justify-center transition-opacity cursor-pointer disabled:opacity-40 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <IconSend />
+          </button>
+        )}
       </form>
     </section>
   );

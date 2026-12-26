@@ -18,3 +18,4 @@ dist/
 .agents/
 *.tsbuildinfo
 .neon
+.impeccable/

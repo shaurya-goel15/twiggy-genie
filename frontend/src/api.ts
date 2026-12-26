@@ -2,14 +2,33 @@ export const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "
 export const DIETS = ["veg", "jain", "eggetarian", "nonveg"] as const;
 export const ALLERGENS = ["peanut", "tree_nut", "dairy", "gluten", "soy", "egg", "shellfish"] as const;
 
+export const DIET_LABELS: Record<(typeof DIETS)[number], string> = {
+  veg: "Vegetarian",
+  jain: "Jain",
+  eggetarian: "Eggetarian",
+  nonveg: "Non-veg",
+};
+
+const ALLERGEN_LABELS: Record<string, string> = {
+  peanut: "Peanut",
+  tree_nut: "Tree nut",
+  dairy: "Dairy",
+  gluten: "Gluten",
+  soy: "Soy",
+  egg: "Egg",
+  shellfish: "Shellfish",
+};
+
+export function labelAllergen(id: string): string {
+  return ALLERGEN_LABELS[id] || id.replaceAll("_", " ");
+}
+
 export interface UserProfile {
   id: string;
   email: string;
   name: string;
   city: string;
   address: string;
-  lat: number;
-  lng: number;
   diet: "veg" | "jain" | "eggetarian" | "nonveg";
   allergens: string[];
   budget: number;
@@ -36,16 +55,9 @@ export interface GroupMember {
 }
 
 export interface CartData {
-  cart_id: string | null;
   group_code?: string | null;
   group_members?: GroupMember[];
-  restaurant: {
-    id: string;
-    name: string;
-    city: string;
-    cuisine: string;
-    is_open: boolean;
-  } | null;
+  restaurant: { id: string; name: string; cuisine: string } | null;
   items: CartItem[];
   total: number;
   eta_minutes: number | null;
@@ -57,7 +69,6 @@ export interface CartData {
 
 export interface OrderData {
   id: string;
-  restaurant_id: string;
   restaurant_name: string;
   items: CartItem[];
   total: number;
@@ -65,17 +76,11 @@ export interface OrderData {
   eta_minutes: number;
   status: "PLACED" | "ACCEPTED" | "PREPARING" | "OUT_FOR_DELIVERY" | "DELIVERED" | "CANCELLED";
   confirmation_id: string;
-  created_at: string;
-  updated_at: string;
 }
 
 export interface UsualOrder {
-  restaurant_id: string;
   restaurant_name: string;
-  order_count: number;
-  items: { dish_id: string; name: string; quantity: number; unit_price: number }[];
-  total: number;
-  eta_minutes: number;
+  items: { name: string; quantity: number }[];
   label: string;
 }
 
@@ -87,10 +92,43 @@ export interface ToolTrace {
   result?: unknown;
 }
 
+export interface OrderPreviewData extends CartData {
+  confirmation_id: string;
+  high_value_ack_required: boolean;
+}
+
+export type ThemeMode = "light" | "dark";
+
+export function getInitialTheme(): ThemeMode {
+  try {
+    const saved = window.localStorage.getItem("twiggy_theme");
+    if (saved === "light" || saved === "dark") {
+      document.documentElement.dataset.theme = saved;
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors in strict Incognito windows.
+  }
+  const mode: ThemeMode =
+    typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  document.documentElement.dataset.theme = mode;
+  return mode;
+}
+
+export function setAppTheme(mode: ThemeMode): ThemeMode {
+  document.documentElement.dataset.theme = mode;
+  try {
+    window.localStorage.setItem("twiggy_theme", mode);
+  } catch {
+    // Ignore storage access errors in strict Incognito windows.
+  }
+  return mode;
+}
+
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 const TOKEN_KEY = "twiggy_bearer_token";
-
-// In-memory primary store + try/catch sessionStorage so strict Incognito windows never throw.
 let memToken: string | null = null;
 
 export function getToken(): string | null {
@@ -121,40 +159,42 @@ export function clearToken(): void {
   }
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = getToken();
-  const headers = new Headers(init.headers || {});
-  if (init.body && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  let res: Response;
-  try {
-    res = await fetch(`${API_BASE}${path}`, { ...init, headers });
-  } catch {
-    throw new Error("Unable to reach the Twiggy server. Check your connection or backend.");
-  }
-  const text = await res.text();
+function formatHttpError(status: number, text: string): string {
   let data: Record<string, unknown> = {};
   try {
     data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
   } catch {
     data = {};
   }
-  if (!res.ok) {
-    const detail = data?.detail as string | { message?: string } | undefined;
-    const msg =
-      typeof detail === "string"
-        ? detail
-        : detail?.message ||
-          (res.status >= 500
-            ? "Twiggy backend is unavailable (HTTP 500). Start the backend on port 8000 and try again."
-            : `Request failed (HTTP ${res.status})`);
-    throw new Error(msg);
+  const detail = data?.detail as string | { message?: string } | undefined;
+  return (
+    (typeof detail === "string" ? detail : detail?.message) ||
+    (status === 405 && !API_BASE && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1"
+      ? "Backend URL is not configured for this deployment (HTTP 405). Set VITE_API_BASE_URL in Vercel and redeploy."
+      : status >= 500
+      ? "Twiggy backend is unavailable (HTTP 500). Try again shortly."
+      : `Request failed (HTTP ${status})`)
+  );
+}
+
+async function authedFetch(path: string, init: RequestInit = {}, signal?: AbortSignal): Promise<Response> {
+  const token = getToken();
+  const headers = new Headers(init.headers || {});
+  if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  try {
+    return await fetch(`${API_BASE}${path}`, { ...init, headers, signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new Error("Unable to reach the Twiggy server. Check your connection or backend.");
   }
-  return data as T;
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await authedFetch(path, init);
+  const text = await res.text();
+  if (!res.ok) throw new Error(formatHttpError(res.status, text));
+  return (text ? JSON.parse(text) : {}) as T;
 }
 
 export async function streamSse(
@@ -163,18 +203,9 @@ export async function streamSse(
   onEvent: (evt: Record<string, unknown>) => void,
   signal?: AbortSignal
 ): Promise<void> {
-  const token = getToken();
-  const headers = new Headers(init.headers || {});
-  if (init.body && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  const res = await fetch(`${API_BASE}${path}`, { ...init, headers, signal });
+  const res = await authedFetch(path, init, signal);
   if (!res.ok || !res.body) {
-    const txt = await res.text();
-    throw new Error(txt || `Stream failed (HTTP ${res.status})`);
+    throw new Error(formatHttpError(res.status, await res.text()));
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -203,8 +234,6 @@ export async function streamSse(
     buffer += decoder.decode(value, { stream: true });
     const parts = buffer.split(/\r?\n\r?\n/);
     buffer = parts.pop() || "";
-    for (const block of parts) {
-      processBlock(block);
-    }
+    for (const block of parts) processBlock(block);
   }
 }
