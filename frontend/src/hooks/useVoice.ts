@@ -76,14 +76,46 @@ export function useVoice() {
   const speak = useCallback(
     (text: string) => {
       if (!speakEnabled || !("speechSynthesis" in window) || !text.trim()) return;
-      window.speechSynthesis.cancel();
-      const clean = text.replace(/[*_`#]/g, "").slice(0, 500);
-      const utter = new SpeechSynthesisUtterance(clean);
-      utter.lang = lang;
-      window.speechSynthesis.speak(utter);
+      const synth = window.speechSynthesis;
+      synth.cancel();
+
+      const clean = text
+        .replace(/[*_`#]/g, "")
+        .replace(/₹\s*/g, "rupees ")
+        .replace(/\bRs\.?\s*/gi, "rupees ")
+        .replace(/\s*\n+\s*/g, ". ")
+        .replace(/\s{2,}/g, " ")
+        .trim()
+        .slice(0, 600);
+      if (!clean) return;
+
+      const voices = synth.getVoices();
+      const langPrefix = lang.split("-")[0];
+      const preferred =
+        voices.find((v) => v.lang === lang && /natural|google|microsoft/i.test(v.name)) ||
+        voices.find((v) => v.lang === lang) ||
+        voices.find((v) => v.lang.startsWith(langPrefix));
+
+      // Split into sentence chunks so Chrome Web Speech doesn't stutter on long utterances.
+      const chunks = clean.match(/[^.!?]+[.!?]*/g) || [clean];
+      for (const rawChunk of chunks) {
+        const chunk = rawChunk.trim();
+        if (!chunk) continue;
+        const utter = new SpeechSynthesisUtterance(chunk);
+        utter.lang = lang;
+        utter.rate = 1.0;
+        if (preferred) utter.voice = preferred;
+        synth.speak(utter);
+      }
     },
     [lang, speakEnabled]
   );
+
+  useEffect(() => {
+    if (!speakEnabled && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+  }, [speakEnabled]);
 
   useEffect(() => {
     return () => {
