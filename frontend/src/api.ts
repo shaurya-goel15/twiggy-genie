@@ -167,14 +167,29 @@ function formatHttpError(status: number, text: string): string {
     data = {};
   }
   const detail = data?.detail as string | { message?: string } | undefined;
-  return (
-    (typeof detail === "string" ? detail : detail?.message) ||
-    (status === 405 && !API_BASE && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1"
-      ? "Backend URL is not configured for this deployment (HTTP 405). Set VITE_API_BASE_URL in Vercel and redeploy."
-      : status >= 500
-      ? "Twiggy backend is unavailable (HTTP 500). Try again shortly."
-      : `Request failed (HTTP ${status})`)
-  );
+  if (typeof detail === "string" && detail) return detail;
+  if (detail && typeof detail === "object" && detail.message) return detail.message;
+
+  const isUnconfiguredProd =
+    status === 405 &&
+    !API_BASE &&
+    window.location.hostname !== "localhost" &&
+    window.location.hostname !== "127.0.0.1";
+  if (isUnconfiguredProd) {
+    return "This app cannot reach its server yet. Please ask the site owner to connect the backend URL.";
+  }
+  const friendly: Record<number, string> = {
+    401: "Your session expired. Please log in again.",
+    403: "You don't have permission to do that.",
+    404: "We couldn't find what you asked for.",
+    405: "This action isn't supported right now. Please refresh and try again.",
+    409: "That conflicts with your current cart or account.",
+    422: "Please check your inputs and try again.",
+    429: "Too many requests right now. Wait a moment and try again.",
+  };
+  if (friendly[status]) return friendly[status];
+  if (status >= 500) return "The server is having trouble right now. Please try again in a moment.";
+  return `Something went wrong (error ${status}). Please try again.`;
 }
 
 async function authedFetch(path: string, init: RequestInit = {}, signal?: AbortSignal): Promise<Response> {
