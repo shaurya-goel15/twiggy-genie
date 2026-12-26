@@ -117,7 +117,7 @@ function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
                   {
                     id: `st_${Date.now()}_${Math.random()}`,
                     role: "status",
-                    content: `Order ${oid.slice(0, 8)} update: ${st.replaceAll("_", " ").toLowerCase()}`,
+                    content: `Order #${oid.slice(0, 8).toUpperCase()}: ${st.replaceAll("_", " ").toLowerCase()}`,
                   },
                 ]);
               }

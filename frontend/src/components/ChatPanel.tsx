@@ -20,6 +20,17 @@ const STARTER_PROMPTS = [
   "10 paneer biryanis for the office",
 ];
 
+const TOOL_LABELS: Record<string, { running: string; ok: string; blocked: string }> = {
+  search_restaurants: { running: "Searching restaurants…", ok: "Found restaurants", blocked: "Search blocked" },
+  get_menu: { running: "Checking menu…", ok: "Checked menu", blocked: "Menu unavailable" },
+  add_to_cart: { running: "Adding to cart…", ok: "Added to cart", blocked: "Could not add" },
+  view_cart: { running: "Checking cart…", ok: "Checked cart", blocked: "Cart check failed" },
+  preview_order: { running: "Preparing order summary…", ok: "Summary ready", blocked: "Summary blocked" },
+  place_order: { running: "Placing order…", ok: "Order placed", blocked: "Order blocked" },
+  track_order: { running: "Checking order status…", ok: "Status updated", blocked: "Order not found" },
+  cancel_order: { running: "Cancelling order…", ok: "Order cancelled", blocked: "Could not cancel" },
+};
+
 interface ChatPanelProps {
   messages: ChatMessage[];
   usuals: UsualOrder[];
@@ -154,18 +165,23 @@ export function ChatPanel({
                         : t.ok
                         ? "bg-emerald-600"
                         : "bg-red-600";
-                    const stateLabel = t.ok === undefined ? "running" : t.ok ? "ok" : "blocked";
+                    const labels = TOOL_LABELS[t.name];
+                    const badgeText =
+                      t.ok === undefined
+                        ? labels?.running || "Working…"
+                        : t.ok
+                        ? labels?.ok || "Done"
+                        : labels?.blocked || "Blocked";
                     return (
                       <div key={t.id} className="text-xs">
                         <button
                           type="button"
                           aria-expanded={isOpen}
                           onClick={() => setExpandedTool(isOpen ? null : t.id)}
-                          className="min-h-7 px-2 rounded-md border border-hairline bg-subtle/70 hover:bg-subtle text-ink-2 font-mono text-[11px] inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          className="min-h-7 px-2.5 rounded-md border border-hairline bg-subtle/70 hover:bg-subtle text-ink-2 text-[11px] inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                         >
                           <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} aria-hidden="true" />
-                          <span>{t.name}</span>
-                          <span className="text-ink-muted">{stateLabel}</span>
+                          <span>{badgeText}</span>
                         </button>
                         {isOpen && (
                           <pre className="mt-1.5 p-3 rounded-lg bg-stone-900 text-stone-100 text-[11px] font-mono overflow-auto max-h-60 max-w-lg leading-relaxed">
@@ -195,10 +211,6 @@ export function ChatPanel({
                   <span className="text-ink-muted">Checking menus…</span>
                 ) : null}
               </div>
-
-              {m.provider && (
-                <span className="text-[11px] font-mono text-ink-muted px-1">{m.provider}</span>
-              )}
             </div>
           );
         })}
