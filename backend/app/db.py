@@ -1,6 +1,6 @@
 from collections.abc import AsyncGenerator
 
-from sqlalchemy import event
+from sqlalchemy import event, inspect, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -51,6 +51,13 @@ async def init_db() -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+
+        def _migrate_carts_explicit_budget(sync_conn):
+            cols = {c["name"] for c in inspect(sync_conn).get_columns("carts")}
+            if "explicit_budget" not in cols:
+                sync_conn.execute(text("ALTER TABLE carts ADD COLUMN explicit_budget INTEGER"))
+
+        await conn.run_sync(_migrate_carts_explicit_budget)
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

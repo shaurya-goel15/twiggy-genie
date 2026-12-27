@@ -221,6 +221,8 @@ async def test_agent_same_turn_place_order_blocked_then_confirmed(
 
         # Turn 2: user says "yes" -> system prompt includes Active preview confirmation_id -> place_order succeeds
         if last["role"] == "user":
+            offered = {tool["function"]["name"] for tool in body["tools"]}
+            assert "place_order" in offered and "preview_order" not in offered
             sys_txt = body["messages"][0]["content"]
             marker = "confirmation_id="
             cid = sys_txt.split(marker, 1)[1].split(",", 1)[0]
@@ -715,7 +717,10 @@ async def test_deterministic_checkout_consent_and_explicit_budget(
     from app.guardrails import extract_explicit_budget
 
     # 1. Consent classifier across all required scenarios
-    for yes_msg in ("Yes, place the order.", "Confirm my order.", "Haan, order kar do."):
+    for yes_msg in (
+        "Yes", "Yes, please!", "Yes, place the order.", "Confirm my order.", "Haan, order kar do.",
+        "Yes, confirm and place the order.", "Haan, ab confirm kar do.", "Theek hai, confirm kar do.",
+    ):
         assert agent._is_affirmative_checkout_consent(yes_msg), yes_msg
     for no_msg in (
         "No.",
@@ -727,11 +732,34 @@ async def test_deterministic_checkout_consent_and_explicit_budget(
         "Show me another restaurant.",
         "Cancel that.",
         "What is the total?",
+        "Do not confirm",
+        "I am not sure",
+        "Yes, only if it arrives by 7",
+        "I said yes yesterday",
+        "I haven't confirmed anything",
+        "My friend says yes",
+        "Please don’t confirm",
+        "Yes, just looking",
+        "I am asking whether to confirm",
     ):
         assert not agent._is_affirmative_checkout_consent(no_msg), no_msg
 
-    # 2. Explicit budget extractor across English/Hinglish & budget changes
+    # 2. Explicit budget extractor across English/Hinglish, Indian commas, decimals, negatives & budget changes
     assert extract_explicit_budget([{"role": "user", "content": "Something spicy under ₹300"}]) == 300
+    assert extract_explicit_budget([{"role": "user", "content": "under ₹2,000"}]) == 2000
+    for text, cap in (
+        ("under 300, please", 300), ("under ₹300, no peanuts", 300),
+        ("under 2,000, no peanuts", 2000), ("under Rs 300.50, please", 300),
+        ("under 30 minutes, please", None), ("my maximum is now Rs 200", 200),
+        ("under ₹12,34", None),
+    ):
+        assert extract_explicit_budget([{"role": "user", "content": text}]) == cap, text
+    assert extract_explicit_budget([{"role": "user", "content": "max ₹1,500"}]) == 1500
+    assert extract_explicit_budget([{"role": "user", "content": "budget of ₹1,00,000"}]) == 100000
+    assert extract_explicit_budget([{"role": "user", "content": "under ₹299.75"}]) == 299
+    assert extract_explicit_budget([{"role": "user", "content": "under -50"}]) == -50
+    assert extract_explicit_budget([{"role": "user", "content": "I have ₹1,500"}]) == 1500
+    assert extract_explicit_budget([{"role": "user", "content": "₹2,000 ke andar"}]) == 2000
     assert extract_explicit_budget([{"role": "user", "content": "Two dishes together under ₹500"}]) == 500
     assert (
         extract_explicit_budget([{"role": "user", "content": "Make it two, keeping the total under ₹500"}]) == 500
@@ -836,6 +864,129 @@ async def test_deterministic_checkout_consent_and_explicit_budget(
     b_evts = _parse_sse(b_res.text)
     add_res = next(e for e in b_evts if e.get("type") == "tool_result" and e.get("name") == "add_to_cart")
     assert add_res["ok"] is False and add_res["result"]["error"] == "EXPLICIT_BUDGET_EXCEEDED"
+
+
+async def test_persisted_explicit_budget_invalidates_preview_and_blocks_manual_edits(
+    rest_client: httpx.AsyncClient, monkeypatch
+):
+    # Create a >Rs.2000 cart + preview, then lower explicit budget via chat to Rs.500
+    _, dish = await _find_safe_veg_dish()
+    headers = await _token(rest_client, diet="veg", city="Bengaluru", budget=5000)
+    qty = max(1, (2200 // dish.price) + 1)
+    assert (await rest_client.post("/api/cart/items", headers=headers, json={"dish_id": dish.id, "quantity": qty})).status_code == 200
+    prev = await rest_client.post("/api/orders/preview", headers=headers)
+    assert prev.status_code == 200 and prev.json()["total"] > 2000
+    old_cid = prev.json()["confirmation_id"]
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "GEMINI_API_KEY", "test-gemini")
+    monkeypatch.setattr(agent, "GROQ_API_KEY", "")
+
+    async def ack_llm(url, hdrs, body):
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "Updated your max budget to Rs.500."}}]})
+
+    monkeypatch.setattr(agent, "_default_llm_post", ack_llm)
+    r_cap = await rest_client.post(
+        "/api/chat", headers=headers, json={"messages": [{"role": "user", "content": "Lower my maximum to ₹500"}]}
+    )
+    assert r_cap.status_code == 200
+
+    # 1. Old >2000 preview is invalidated and cannot be checked out
+    cart_after = (await rest_client.get("/api/cart", headers=headers)).json()
+    assert cart_after["explicit_budget"] == 500
+    assert cart_after["active_preview"] is None
+    place_old = await rest_client.post(
+        "/api/orders", headers=headers, json={"confirmation_id": old_cid, "high_value_confirmed": True}
+    )
+    assert place_old.status_code == 409 and place_old.json()["detail"]["error"] == "CONFIRMATION_EXPIRED"
+
+    # 2. Manual PATCH quantity exceeding Rs.500 is blocked; preview_order is blocked
+    patch_over = await rest_client.patch(f"/api/cart/items/{dish.id}", headers=headers, json={"quantity": qty})
+    assert patch_over.status_code == 400 and patch_over.json()["detail"]["error"] == "EXPLICIT_BUDGET_EXCEEDED"
+    decrease = await rest_client.patch(f"/api/cart/items/{dish.id}", headers=headers, json={"quantity": qty - 1})
+    assert decrease.status_code == 200 and decrease.json()["total"] == (qty - 1) * dish.price
+    edit = await rest_client.post("/api/cart/items", headers=headers, json={
+        "dish_id": dish.id, "quantity": qty - 2, "set_quantity": True,
+    })
+    assert edit.status_code == 200 and edit.json()["total"] == (qty - 2) * dish.price
+    assert (await rest_client.patch(f"/api/cart/items/{dish.id}", headers=headers, json={"quantity": qty})).status_code == 400
+    prev_over = await rest_client.post("/api/orders/preview", headers=headers)
+    assert prev_over.status_code == 400 and prev_over.json()["detail"]["error"] == "EXPLICIT_BUDGET_EXCEEDED"
+
+    # 3. Increasing explicit budget to Rs.3,000 allows preview again
+    await rest_client.post(
+        "/api/chat", headers=headers, json={"messages": [{"role": "user", "content": "Increase my budget to ₹3,000"}]}
+    )
+    assert (await rest_client.post("/api/orders/preview", headers=headers)).status_code == 200
+
+    history = [
+        {"role": "user", "content": "Increase my budget to ₹3,000"},
+        {"role": "assistant", "content": "Updated."},
+        {"role": "user", "content": "Show my cart"},
+    ]
+    await rest_client.post("/api/chat", headers=headers, json={"messages": history})
+    assert (await rest_client.get("/api/cart", headers=headers)).json()["explicit_budget"] == 3000
+    await rest_client.delete("/api/cart", headers=headers)
+    await rest_client.post("/api/chat", headers=headers, json={"messages": history})
+    assert (await rest_client.get("/api/cart", headers=headers)).json()["explicit_budget"] is None
+
+
+async def test_unauthorized_substitution_blocked_after_unavailable_search(
+    rest_client: httpx.AsyncClient, monkeypatch
+):
+    _, safe_dish = await _find_safe_veg_dish(city="Bengaluru")
+    headers = await _token(rest_client, diet="veg", city="Bengaluru", budget=500)
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "GEMINI_API_KEY", "test-gemini")
+    monkeypatch.setattr(agent, "GROQ_API_KEY", "")
+
+    step = {"n": 0}
+
+    async def sub_llm(url, hdrs, body):
+        step["n"] += 1
+        if step["n"] == 1:
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "s1", "type": "function", "function": {"name": "search_restaurants", "arguments": json.dumps({"query": "xyznonexistentdish"})}}
+                ]}}]},
+            )
+        if step["n"] == 2:
+            return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "tool_calls": [
+                {"id": "s2", "type": "function", "function": {"name": "search_restaurants", "arguments": "{}"}}
+            ]}}]})
+        if step["n"] == 3:
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "a1", "type": "function", "function": {"name": "add_to_cart", "arguments": json.dumps({"dish_id": safe_dish.id, "quantity": 1})}}
+                ]}}]},
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "Unicorn biryani is unavailable. Would you like another option?"}}]},
+        )
+
+    monkeypatch.setattr(agent, "_default_llm_post", sub_llm)
+    res = await rest_client.post(
+        "/api/chat", headers=headers, json={"messages": [{"role": "user", "content": "Order unicorn biryani"}]}
+    )
+    evts = _parse_sse(res.text)
+    searches = [e for e in evts if e["type"] == "tool_result" and e["name"] == "search_restaurants"]
+    assert searches[0]["result"]["count"] == 0 and searches[1]["result"]["count"] > 0
+    add_evt = next(e for e in evts if e.get("type") == "tool_result" and e.get("name") == "add_to_cart")
+    assert add_evt["ok"] is False and add_evt["result"]["error"] == "SUBSTITUTION_REQUIRES_APPROVAL"
+    step["n"] = 2
+    res = await rest_client.post(
+        "/api/chat", headers=headers,
+        json={"messages": [{"role": "user", "content": "Preview this same cart only if it fits my budget."}]},
+    )
+    edit = next(e for e in _parse_sse(res.text) if e["type"] == "tool_result")
+    assert not edit["ok"] and edit["result"]["error"] == "CART_UNCHANGED"
+    assert (await rest_client.get("/api/cart", headers=headers)).json()["items"] == []
 
 
 async def test_privacy_address_redaction_and_search_dedup(

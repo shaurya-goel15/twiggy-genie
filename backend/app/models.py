@@ -90,6 +90,7 @@ class Cart(Base):
         String(16), ForeignKey("restaurants.id"), nullable=True
     )
     group_code: Mapped[str | None] = mapped_column(String(16), unique=True, nullable=True)
+    explicit_budget: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now
     )

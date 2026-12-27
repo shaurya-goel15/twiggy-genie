@@ -196,6 +196,24 @@ def assert_fillable_budget(amount: int, label: str = "profile budget") -> None:
         )
 
 
+def assert_within_explicit_budget(total: int, cap: int | None) -> None:
+    if cap is None:
+        return
+    assert_fillable_budget(cap, "spending limit")
+    if total > cap:
+        raise GuardrailError(
+            "EXPLICIT_BUDGET_EXCEEDED",
+            f"Your cart total Rs.{total} exceeds your Rs.{cap} spending limit.",
+            details={"projected_total": total, "explicit_budget": cap},
+        )
+
+
+async def _clear_restaurant_if_empty(db: AsyncSession, cart: Cart) -> None:
+    await db.flush()
+    if not (await db.execute(select(CartItem.id).where(CartItem.cart_id == cart.id).limit(1))).first():
+        cart.restaurant_id = None
+
+
 async def _validate_dish_for_user(
     db: AsyncSession,
     user: User,
@@ -489,7 +507,21 @@ async def svc_get_menu(
 async def svc_view_cart(db: AsyncSession, user: User) -> dict[str, Any]:
     cart, rest, rows = await _load_cart_bundle(db, user.id)
     _, _, members = await _effective_group_constraints(db, user, cart)
-    return _format_cart(user, cart, rest, rows, members=members)
+    data = _format_cart(user, cart, rest, rows, members=members)
+    data["explicit_budget"] = cart.explicit_budget if cart else None
+    return data
+
+
+async def _check_cart_quantity(db: AsyncSession, cart: Cart, dish: Dish, quantity: int, set_quantity: bool) -> None:
+    if cart.explicit_budget is None:
+        return
+    _, _, rows = await _load_cart_bundle(db, cart.user_id)
+    current = next((ci.quantity for ci, d in rows if d.id == dish.id), 0)
+    delta = quantity - current if set_quantity else quantity
+    # A lower limit can require several decreases before the cart fits again.
+    if delta >= 0:
+        total = sum(d.price * ci.quantity for ci, d in rows)
+        assert_within_explicit_budget(total + dish.price * delta, cart.explicit_budget)
 
 
 async def svc_add_to_cart(
@@ -500,7 +532,6 @@ async def svc_add_to_cart(
     replace_cart: bool = False,
     set_quantity: bool = False,
     added_by: str | None = None,
-    max_total: int | None = None,
     commit: bool = True,
 ) -> dict[str, Any]:
     if not 0 <= quantity <= 50:
@@ -526,22 +557,17 @@ async def svc_add_to_cart(
             )
         )
         await db.delete(item)
-        await db.flush()
-        if not (await db.execute(select(CartItem.id).where(CartItem.cart_id == cart.id).limit(1))).first():
-            cart.restaurant_id = None
+        await _clear_restaurant_if_empty(db, cart)
         cart.updated_at = utc_now()
         await db.commit()
         return await _publish_cart(db, user)
 
-    if max_total is not None:
-        assert_fillable_budget(max_total, "spending limit")
-
+    existing_cart = (await db.execute(select(Cart).where(Cart.user_id == user.id))).scalar_one_or_none()
     dish = (await db.execute(select(Dish).where(Dish.id == norm_dish_id))).scalar_one_or_none()
     if dish is None:
         raise GuardrailError("DISH_NOT_FOUND", f"Dish '{dish_id}' not found.", status.HTTP_404_NOT_FOUND)
     rest = (await db.execute(select(Restaurant).where(Restaurant.id == dish.restaurant_id))).scalar_one()
 
-    existing_cart = (await db.execute(select(Cart).where(Cart.user_id == user.id))).scalar_one_or_none()
     eff_diet, eff_allergens, _ = await _effective_group_constraints(db, user, existing_cart)
     await _validate_dish_for_user(
         db, user, dish, rest, diet_override=eff_diet, allergens_override=eff_allergens
@@ -555,21 +581,11 @@ async def svc_add_to_cart(
             details={"current_restaurant_id": existing_cart.restaurant_id, "new_restaurant_id": rest.id},
         )
 
-    if max_total is not None:
-        if replace_cart or existing_cart is None:
-            projected_total = dish.price * quantity
+    if existing_cart:
+        if replace_cart:
+            assert_within_explicit_budget(dish.price * quantity, existing_cart.explicit_budget)
         else:
-            _, _, cur_rows = await _load_cart_bundle(db, user.id)
-            cur_qty = next((ci.quantity for ci, d in cur_rows if d.id == dish.id), 0)
-            other_total = sum(d.price * ci.quantity for ci, d in cur_rows if d.id != dish.id)
-            target_qty = quantity if set_quantity else cur_qty + quantity
-            projected_total = other_total + dish.price * target_qty
-        if projected_total > max_total:
-            raise GuardrailError(
-                "EXPLICIT_BUDGET_EXCEEDED",
-                f"That would bring your cart total to Rs.{projected_total}, which exceeds your Rs.{max_total} spending limit.",
-                details={"projected_total": projected_total, "explicit_budget": max_total},
-            )
+            await _check_cart_quantity(db, existing_cart, dish, quantity, set_quantity)
 
     cart = existing_cart or await _get_or_create_cart(db, user.id)
     if replace_cart:
@@ -613,9 +629,7 @@ async def svc_add_to_cart(
 
 
 async def _publish_cart(db: AsyncSession, user: User) -> dict[str, Any]:
-    cart, rest, rows = await _load_cart_bundle(db, user.id)
-    _, _, members = await _effective_group_constraints(db, user, cart)
-    data = _format_cart(user, cart, rest, rows, members=members)
+    data = await svc_view_cart(db, user)
     await event_bus.publish(user.id, {"type": "cart_updated", "cart": data})
     return data
 
@@ -650,6 +664,7 @@ async def svc_update_cart_item(db: AsyncSession, user: User, dish_id: str, quant
         await _validate_dish_for_user(
             db, user, dish, rest, diet_override=eff_diet, allergens_override=eff_allergens
         )
+        await _check_cart_quantity(db, cart, dish, quantity, set_quantity=True)
         item.quantity = quantity
         contribs = (
             await db.execute(
@@ -671,10 +686,7 @@ async def svc_update_cart_item(db: AsyncSession, user: User, dish_id: str, quant
                     excess = 0
             await db.flush()
             item.added_by = await _refresh_item_added_by(db, cart.id, item.dish_id)
-    await db.flush()
-
-    if not (await db.execute(select(CartItem.id).where(CartItem.cart_id == cart.id).limit(1))).first():
-        cart.restaurant_id = None
+    await _clear_restaurant_if_empty(db, cart)
     cart.updated_at = utc_now()
     await db.commit()
     return await _publish_cart(db, user)
@@ -688,12 +700,13 @@ async def svc_clear_cart(db: AsyncSession, user: User) -> dict[str, Any]:
         await db.execute(delete(GroupMember).where(GroupMember.cart_id == cart.id))
         cart.restaurant_id = None
         cart.group_code = None
+        cart.explicit_budget = None
         cart.updated_at = utc_now()
         await db.commit()
     return await _publish_cart(db, user)
 
 
-async def svc_preview_order(db: AsyncSession, user: User, max_total: int | None = None) -> dict[str, Any]:
+async def svc_preview_order(db: AsyncSession, user: User) -> dict[str, Any]:
     cart, rest, rows = await _load_cart_bundle(db, user.id)
     if not rows or rest is None or cart is None:
         raise GuardrailError("EMPTY_CART", "Your cart is empty. Add a dish before previewing.")
@@ -705,12 +718,7 @@ async def svc_preview_order(db: AsyncSession, user: User, max_total: int | None 
 
     summary = _format_cart(user, cart, rest, rows, members=members)
     total = summary["total"]
-    if max_total is not None and total > max_total:
-        raise GuardrailError(
-            "EXPLICIT_BUDGET_EXCEEDED",
-            f"Your cart total Rs.{total} exceeds your Rs.{max_total} spending limit.",
-            details={"projected_total": total, "explicit_budget": max_total},
-        )
+    assert_within_explicit_budget(total, cart.explicit_budget)
     cart_hash = compute_cart_hash(user.id, rest.id, [(d.id, ci.quantity) for ci, d in rows], user.address, total)
     high_value_ack = total > HIGH_VALUE_THRESHOLD
     conf = OrderConfirmation(
@@ -776,6 +784,7 @@ async def svc_place_order(
         )
 
     summary = _format_cart(user, cart, rest, rows, members=members)
+    assert_within_explicit_budget(summary["total"], cart.explicit_budget)
     current_hash = compute_cart_hash(user.id, rest.id, [(d.id, ci.quantity) for ci, d in rows], user.address, summary["total"])
     if current_hash != conf.cart_hash:
         raise GuardrailError("CART_CHANGED", "Cart or delivery address changed after preview_order. Call preview_order again.", status.HTTP_409_CONFLICT)
@@ -817,6 +826,7 @@ async def svc_place_order(
     await db.execute(delete(GroupMember).where(GroupMember.cart_id == cart.id))
     cart.restaurant_id = None
     cart.group_code = None
+    cart.explicit_budget = None
     cart.updated_at = utc_now()
     await db.commit()
     await db.refresh(order)
@@ -1026,12 +1036,31 @@ async def svc_get_active_confirmation(db: AsyncSession, user: User) -> dict[str,
     ).scalar_one_or_none()
     if conf is None or ensure_utc(conf.expires_at) <= utc_now():
         return None
+    if cart.explicit_budget is not None and (cart.explicit_budget < 92 or conf.total > cart.explicit_budget):
+        return None
     return {
         "confirmation_id": conf.id,
         "total": conf.total,
         "high_value_ack_required": conf.high_value_ack_required,
         "expires_at": ensure_utc(conf.expires_at).isoformat(),
     }
+
+
+async def svc_set_explicit_budget(db: AsyncSession, user: User, explicit_budget: int) -> dict[str, Any]:
+    cart = await _get_or_create_cart(db, user.id)
+    cart.explicit_budget = explicit_budget
+    cart.updated_at = utc_now()
+    await db.execute(
+        update(OrderConfirmation)
+        .where(
+            OrderConfirmation.user_id == user.id,
+            OrderConfirmation.used.is_(False),
+            OrderConfirmation.total > explicit_budget,
+        )
+        .values(expires_at=utc_now())
+    )
+    await db.commit()
+    return await _publish_cart(db, user)
 
 
 async def _resolve_group_bundle(db: AsyncSession, group_code: str) -> tuple[Cart, User]:
@@ -1216,9 +1245,7 @@ async def svc_group_add_item(
                 else:
                     item.quantity = remaining
                     item.added_by = await _refresh_item_added_by(db, cart.id, norm_dish_id)
-            await db.flush()
-            if not (await db.execute(select(CartItem.id).where(CartItem.cart_id == cart.id).limit(1))).first():
-                cart.restaurant_id = None
+            await _clear_restaurant_if_empty(db, cart)
             cart.updated_at = utc_now()
             await db.commit()
             await _publish_cart(db, host)
