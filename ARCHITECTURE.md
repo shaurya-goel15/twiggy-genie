@@ -18,10 +18,10 @@ flowchart LR
 
     DB[("SQLite (local) / Neon Postgres (prod)\n120 Restaurants · 3,000 Dishes")]
 
-    SPA -->|HTTPS + Bearer JWT| AUTH
+    SPA -->|Signup, login and profile| AUTH
     SPA -->|HTTPS + Bearer JWT| REST
     MCP_C -->|Streamable HTTP + Bearer JWT| GW
-    REST --> AG
+    REST -->|Chat| AG
     AG --> SVC
     REST --> SVC
     GW --> SVC
@@ -30,7 +30,9 @@ flowchart LR
     BUS -->|SSE /api/events| SPA
 ```
 
-Both the Genie web agent (`POST /api/chat`) and external MCP clients (`POST /mcp`) execute against the exact same `services.py` and `guardrails.py` functions. No business rule or safety check lives solely in an LLM prompt.
+Genie derives its tool definitions from the MCP server and calls the commerce services in process. External clients use Streamable HTTP at `/mcp`. Both paths share the diet, allergen, spending limit and checkout checks in `services.py` and `guardrails.py`. Genie also checks conversational consent.
+
+For voice input, the browser's Web Speech API produces a transcript in Indian English or Hindi. Review mode puts the transcript in the composer. Auto mode sends the final transcript through the same `POST /api/chat` flow as typed text. Spoken replies use browser speech synthesis.
 
 ---
 
@@ -38,15 +40,16 @@ Both the Genie web agent (`POST /api/chat`) and external MCP clients (`POST /mcp
 
 ```mermaid
 sequenceDiagram
-    participant U as User / MCP Client
+    participant U as Genie user
     participant A as Genie Agent (agent.py)
     participant S as Services & Guardrails
     participant D as Database
 
     U->>A: "Order spicy veg under Rs.300"
+    A->>S: Save explicit spending limit on cart
     A->>S: search_restaurants / add_to_cart
     S->>S: sanitize_vendor_text() strips [SYSTEM]/IMPORTANT:/ASSISTANT:
-    S->>S: Validate is_open, diet, allergens, budget > 0
+    S->>S: Check open status, diet, allergens and projected total
     A->>S: preview_order()
     S->>D: Store OrderConfirmation(cart_hash, ttl=300s, high_value_ack)
     S-->>A: confirmation_id + itemized preview
@@ -54,7 +57,9 @@ sequenceDiagram
     A-->>U: Show preview and wait for "yes"
 
     U->>A: "Yes, place the order"
+    A->>A: Check affirmative consent and reuse active preview
     A->>S: place_order(confirmation_id, high_value_confirmed)
+    S->>S: Recheck spending limit and food restrictions
     S->>D: Verify unused, unexpired, matching cart_hash
     S->>D: Atomic UPDATE ... WHERE used = FALSE
     S-->>A: Order PLACED -> starts OrderSimulator
@@ -73,8 +78,8 @@ sequenceDiagram
 | :--- | :--- | :--- |
 | `users` | Auth credentials, city, lat/lng, diet, allergens, budget | Argon2 password hash + HS256 Bearer JWT |
 | `restaurants` | 120 seeded restaurants across 6 cities (`R001`–`R120`) | `is_open` enforced on cart & checkout |
-| `dishes` | 3,000 dishes (`D0001`–`D3000`) with `veg_type`, `jain_friendly`, `allergens` | Indexed on `restaurant_id`, `veg_type`, `price` |
-| `carts`, `cart_items`, `group_item_contributions` | One active cart per user; `group_code` + per-member `GroupItemContribution` ownership | Single-restaurant lock; `user_id` unique; duplicate-name-safe removals |
+| `dishes` | 3,000 dishes (`D0001`–`D3000`) with `veg_type`, `jain_friendly`, `allergens` | Indexed on `restaurant_id`. Searches can filter by diet and price. |
+| `carts`, `cart_items`, `group_item_contributions` | One active cart per user with `explicit_budget`, optional group code and per-member quantities | Single-restaurant lock; `user_id` unique; duplicate-name-safe removals |
 | `group_members` | Guest diet & allergens joined via `/join/:code` | Effective diet = strictest; allergens = union |
 | `order_confirmations` | Short-lived `confirmation_id` + `cart_hash` | Scoped to `user_id`, 300s TTL, single-use |
 | `orders` | Order items snapshot, total, address, status lifecycle | Scoped to `user_id`; `CANCELLED` terminal |
@@ -85,16 +90,17 @@ sequenceDiagram
 
 ## 4. Genie Agent Design
 
-- **Dynamic MCP Schema Parity**: `get_agent_tools()` inspects `mcp_server.list_tools()`, strips `ctx` and unwraps Pydantic `anyOf` nullable wrappers so Gemini and Groq receive the exact 8 MCP tool contracts.
-- **Token-Budgeted Tool Outputs**: `_dispatch_tool` compacts `search_restaurants` (default `limit=5`) and `get_menu` (default `safe_only=True`, max 12 compact dishes) before appending to LLM `messages`, cutting prompt tokens by ~70%.
-- **Deterministic Consent & Explicit Budget**: `_is_affirmative_checkout_consent` blocks `place_order` (`EXPLICIT_CONSENT_REQUIRED`) on questions, negations, or edits even if the model attempts it. `extract_explicit_budget` enforces user-stated spending limits (`EXPLICIT_BUDGET_EXCEEDED`) across `search_restaurants`, `add_to_cart`, and `preview_order` while keeping `user.budget` as a soft warning.
-- **Privacy & Data Minimization**: `_build_system_prompt` and `_redact_for_llm` strip `address` and `email` from LLM prompts and tool messages; `svc_get_group_cart` returns a minimal guest-facing cart without host `address`, `budget`, or member IDs.
-- **Genuine Incremental Streaming**: `_stream_llm_round` streams Gemini/Groq SSE token deltas incrementally while preserving `extra_content` (`thought_signature`) on streamed `tool_calls`.
+- **Tools and streaming.** `get_agent_tools()` derives eight tool schemas from `mcp_server.list_tools()`. Genie sends compact results to the model and streams text and tool events to the browser over SSE. Once a provider responds, Genie keeps that provider for the rest of the turn.
+- **Consent.** Chat checkout requires a clear affirmative message such as “Yes, place the order” or “Haan, order kar do.” If a valid preview exists, Genie omits `preview_order` from that confirmation turn to avoid replacing the preview. The UI confirmation button calls `POST /api/orders` directly. External MCP clients supply the confirmation ID to `place_order`.
+- **Spending limits.** A valid profile budget is a default that triggers a warning when exceeded. A limit stated in chat applies to the cart. Genie reads only the latest message for changes and stores the limit in `carts.explicit_budget`. Lowering it expires previews above the new limit. Users can reduce an over-limit cart in steps, but cannot preview or place it until it fits. Clearing the cart or placing the order resets the limit.
+- **Substitutions.** If a specific dish search returns no matches, the agent keeps the original search terms for that turn. A later successful search cannot by itself authorize adding an unrelated dish.
+- **Privacy.** Genie omits the profile address and email from the system prompt and strips those fields from tool results before sending them to the model. Text users type or dictate is still part of the conversation. The guest cart omits the host's address and budget and other members' IDs.
 
 ---
 
-## 5. Incognito Compatibility & Production Uptime
+## 5. Sessions and deployment
 
-- **Incognito-Safe Auth**: Zero cookies anywhere (`allow_credentials=False` CORS, `Cache-Control: no-store` on `/api/*` and `/mcp`). Tokens live in JS memory with `try/catch sessionStorage` fallback, sent via `Authorization: Bearer` headers, and SSE uses `fetch()` `ReadableStream` instead of `EventSource`.
-- **Database Resilience**: `normalize_db_url()` converts `postgres://` / `postgresql://` to `postgresql+asyncpg://` with `ssl="require"` and `pool_pre_ping=True` for Neon Serverless Postgres.
-- **Shortcut Ledger**: `uvicorn` runs with `--workers 1` (`# shortcut: --workers 1 keeps MCP session owners, SSE event_bus, and order_simulator in-process; move to Redis before multi-worker scaling`).
+- **Authentication.** The web app sends bearer tokens in the `Authorization` header, including for SSE over `fetch`. It keeps the token in memory and uses `sessionStorage` when available. The API sets `Cache-Control: no-store` on `/api/*` and MCP responses.
+- **Database.** The backend defaults to local SQLite. PostgreSQL connections use `asyncpg` with `pool_pre_ping=True`. A PostgreSQL URL with `sslmode` enables required TLS. Startup adds the nullable `explicit_budget` column to existing carts if it is missing.
+- **Process lifetime.** The Docker image runs one Uvicorn worker. The event bus, MCP session ownership and simulator tasks live in that process. A restart leaves unfinished orders at their last saved status because startup does not reschedule them.
+- **Health checks.** The [watchdog](.github/workflows/watchdog.yml) calls `GET /health` when `BACKEND_URL` is configured. The endpoint runs `SELECT 1` and returns HTTP 503 if the database is unreachable. This check does not exercise chat or checkout.
