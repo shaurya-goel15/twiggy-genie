@@ -253,7 +253,7 @@ export function CartOrderDrawer({
                   <div className="text-[11px] text-ink-muted flex items-center justify-between gap-2">
                     <span className="truncate">{o.address}</span>
                     <span className="font-mono tabular-nums shrink-0">
-                      Order #{o.confirmation_id.slice(0, 8).toUpperCase()} · ~{o.eta_minutes} min
+                      Order #{o.id.slice(0, 8).toUpperCase()} · ~{o.eta_minutes} min
                     </span>
                   </div>
 

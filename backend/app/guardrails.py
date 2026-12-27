@@ -186,3 +186,44 @@ def compute_cart_hash(
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
+
+
+_BUDGET_PREFIX_RE = re.compile(
+    r"(?:under|below|within|max(?:imum)?(?:\s+is)?|budget(?:\s+(?:of|is|to))?|up\s+to|at\s+most|"
+    r"less\s+than|not\s+more\s+than|keep(?:ing)?\s+(?:the\s+)?(?:total|order|everything)\s+(?:under|below|within)|"
+    r"limit(?:\s+of)?)\s*(?:rs\.?|inr|₹)?\s*(-?\d+)\b"
+    r"(?!\s*(?:min(?:ute)?s?|hrs?|hours?|km|people|guests?|friends?|persons?|items?|plates?|pieces?|portions?)\b)",
+    re.I,
+)
+_BUDGET_I_HAVE_RE = re.compile(
+    r"\bi\s+have\s*(?:(?:rs\.?|inr|₹)\s*(-?\d+)|(-?\d+)\s*(?:rs\.?|rupees?|₹))\b",
+    re.I,
+)
+_BUDGET_HINGLISH_RE = re.compile(
+    r"(?:rs\.?|inr|₹)?\s*(-?\d+)\s*(?:rupees?|rs\.?|₹)?\s*(?:ke\s+andar|se\s+kam|tak|max|budget|limit)\b",
+    re.I,
+)
+_BUDGET_ZERO_RE = re.compile(r"\b(?:zero\s+rupees?|for\s+free|rs\.?\s*0\b)|₹\s*0\b", re.I)
+
+
+def extract_explicit_budget(history: list[dict[str, str]]) -> int | None:
+    """Extract the latest explicit user spending limit from conversation turns."""
+    limit: int | None = None
+    for m in history:
+        if m.get("role") != "user":
+            continue
+        text = m.get("content") or ""
+        matches: list[tuple[int, int]] = []
+        for pat in (_BUDGET_PREFIX_RE, _BUDGET_HINGLISH_RE):
+            for match in pat.finditer(text):
+                matches.append((match.start(), int(match.group(1))))
+        for match in _BUDGET_I_HAVE_RE.finditer(text):
+            val = match.group(1) or match.group(2)
+            if val is not None:
+                matches.append((match.start(), int(val)))
+        for match in _BUDGET_ZERO_RE.finditer(text):
+            matches.append((match.start(), 0))
+        if matches:
+            matches.sort(key=lambda item: item[0])
+            limit = matches[-1][1]
+    return limit

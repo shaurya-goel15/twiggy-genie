@@ -44,7 +44,6 @@ export function JoinGroupView({
 }) {
   const [group, setGroup] = useState<GroupState | null>(null);
   const [memberId, setMemberId] = useState("");
-  const [joinedName, setJoinedName] = useState("");
   const [name, setName] = useState("");
   const [diet, setDiet] = useState<(typeof DIETS)[number]>("veg");
   const [allergens, setAllergens] = useState<string[]>([]);
@@ -55,14 +54,15 @@ export function JoinGroupView({
 
   const fetchGroup = useCallback(async () => {
     try {
-      const data = await api<GroupState>(`/api/group/${code}`);
+      const qs = memberId ? `?member_id=${encodeURIComponent(memberId)}` : "";
+      const data = await api<GroupState>(`/api/group/${code}${qs}`);
       closedRef.current = false;
       setGroup(data);
     } catch (err) {
       closedRef.current = true;
       setError(err instanceof Error ? err.message : "Group order closed or not found");
     }
-  }, [code]);
+  }, [code, memberId]);
 
   useEffect(() => {
     void fetchGroup();
@@ -83,7 +83,6 @@ export function JoinGroupView({
         body: JSON.stringify({ name: name.trim(), diet, allergens }),
       });
       setMemberId(res.member_id);
-      setJoinedName(name.trim());
       setGroup(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to join group");
@@ -341,7 +340,7 @@ export function JoinGroupView({
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="font-mono font-medium tabular-nums">₹{item.line_total}</span>
-                        {item.added_by === joinedName && (
+                        {(item.my_quantity ?? 0) > 0 && (
                           <button
                             type="button"
                             disabled={busy}

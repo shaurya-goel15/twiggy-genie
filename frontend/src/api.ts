@@ -45,6 +45,7 @@ export interface CartItem {
   quantity: number;
   line_total: number;
   added_by?: string | null;
+  my_quantity?: number;
 }
 
 export interface GroupMember {
@@ -54,9 +55,17 @@ export interface GroupMember {
   allergens: string[];
 }
 
+export interface ActivePreviewMeta {
+  confirmation_id: string;
+  total: number;
+  high_value_ack_required: boolean;
+  expires_at: string;
+}
+
 export interface CartData {
   group_code?: string | null;
   group_members?: GroupMember[];
+  member_count?: number;
   restaurant: { id: string; name: string; cuisine: string } | null;
   items: CartItem[];
   total: number;
@@ -65,6 +74,23 @@ export interface CartData {
   budget: number;
   over_budget: boolean;
   over_high_value_threshold: boolean;
+  active_preview?: ActivePreviewMeta | null;
+}
+
+export interface TimeRecommendationItem {
+  dish_id: string;
+  name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  price: number;
+  eta_minutes: number;
+}
+
+export interface TimeRecommendations {
+  slot: string;
+  label: string;
+  items: TimeRecommendationItem[];
 }
 
 export interface OrderData {
@@ -205,10 +231,18 @@ async function authedFetch(path: string, init: RequestInit = {}, signal?: AbortS
   }
 }
 
+export class ApiError extends Error {
+  status?: number;
+  constructor(message: string, status?: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await authedFetch(path, init);
   const text = await res.text();
-  if (!res.ok) throw new Error(formatHttpError(res.status, text));
+  if (!res.ok) throw new ApiError(formatHttpError(res.status, text), res.status);
   return (text ? JSON.parse(text) : {}) as T;
 }
 
@@ -220,7 +254,7 @@ export async function streamSse(
 ): Promise<void> {
   const res = await authedFetch(path, init, signal);
   if (!res.ok || !res.body) {
-    throw new Error(formatHttpError(res.status, await res.text()));
+    throw new ApiError(formatHttpError(res.status, await res.text()), res.status);
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

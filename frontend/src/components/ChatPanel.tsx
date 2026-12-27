@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { OrderPreviewData, ToolTrace, UsualOrder } from "../api";
+import { OrderPreviewData, TimeRecommendations, ToolTrace, UsualOrder } from "../api";
 import { useVoice } from "../hooks/useVoice";
 import { IconMic, IconSend, IconStop, IconVolume, IconVolumeOff } from "./Icons";
 import { MarkdownText } from "./MarkdownText";
@@ -53,8 +53,8 @@ function summarizeTool(t: ToolTrace): string {
     return `${String(rest.name || "Cart")} · ${items.length} item(s) · ₹${String(r.total ?? 0)}${eta}`;
   }
   if (t.name === "place_order" || t.name === "track_order" || t.name === "cancel_order") {
-    const cid = String(r.confirmation_id || "").slice(0, 8).toUpperCase();
-    return `Order${cid ? ` #${cid}` : ""} · ${String(r.status || "")} · ${String(r.restaurant_name || "")} · ₹${String(r.total ?? 0)}`;
+    const oid = String(r.id || "").slice(0, 8).toUpperCase();
+    return `Order${oid ? ` #${oid}` : ""} · ${String(r.status || "")} · ${String(r.restaurant_name || "")} · ₹${String(r.total ?? 0)}`;
   }
   return "Completed.";
 }
@@ -62,10 +62,13 @@ function summarizeTool(t: ToolTrace): string {
 interface ChatPanelProps {
   messages: ChatMessage[];
   usuals: UsualOrder[];
+  timeRecs: TimeRecommendations | null;
   streaming: boolean;
   pendingPreview: OrderPreviewData | null;
   confirmBusy: boolean;
+  lastFailedPrompt: string;
   onSend: (text: string) => void;
+  onRetryFailed: () => void;
   onStopStream: () => void;
   onConfirmOrder: () => void;
 }
@@ -73,10 +76,13 @@ interface ChatPanelProps {
 export function ChatPanel({
   messages,
   usuals,
+  timeRecs,
   streaming,
   pendingPreview,
   confirmBusy,
+  lastFailedPrompt,
   onSend,
+  onRetryFailed,
   onStopStream,
   onConfirmOrder,
 }: ChatPanelProps) {
@@ -167,6 +173,24 @@ export function ChatPanel({
                 </button>
               ))}
             </div>
+            {timeRecs && timeRecs.items.length > 0 && (
+              <div className="space-y-1.5 max-w-lg">
+                <div className="text-[11px] font-medium text-ink-muted">{timeRecs.label} (IST)</div>
+                <div className="flex flex-wrap justify-center gap-1.5">
+                  {timeRecs.items.map((item) => (
+                    <button
+                      key={item.dish_id}
+                      type="button"
+                      disabled={streaming}
+                      onClick={() => onSend(`Order ${item.name} from ${item.restaurant_name}`)}
+                      className="text-[11px] min-h-8 px-2.5 rounded-md border border-hairline bg-subtle/60 hover:bg-subtle text-ink-2 hover:text-ink transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {item.name} · ₹{item.price} · ~{item.eta_minutes}m
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -243,6 +267,17 @@ export function ChatPanel({
           );
         })}
         <div ref={endRef} />
+        {lastFailedPrompt && !streaming && (
+          <div className="flex justify-start">
+            <button
+              type="button"
+              onClick={onRetryFailed}
+              className="text-xs px-3 py-1.5 rounded-lg border border-hairline bg-surface hover:bg-subtle text-ink-2 hover:text-ink transition-colors cursor-pointer"
+            >
+              Retry last message
+            </button>
+          </div>
+        )}
       </div>
 
       {pendingPreview && !streaming && (

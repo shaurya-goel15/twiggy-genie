@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import re
 import secrets
 from types import SimpleNamespace
@@ -29,6 +29,7 @@ from app.models import (
     Cart,
     CartItem,
     Dish,
+    GroupItemContribution,
     GroupMember,
     Order,
     OrderConfirmation,
@@ -180,6 +181,21 @@ async def _effective_group_constraints(
     return eff_diet, normalize_allergens(all_allergens), list(members)
 
 
+def assert_fillable_budget(amount: int, label: str = "profile budget") -> None:
+    if amount <= 0:
+        raise GuardrailError(
+            "ZERO_OR_NEGATIVE_BUDGET",
+            f"Your {label} is Rs.{amount}, so no paid order can be placed (lowest dish on Twiggy is Rs.92).",
+            details={"budget": amount, "min_dish_price": 92},
+        )
+    if amount < 92:
+        raise GuardrailError(
+            "UNFILLABLE_BUDGET",
+            f"Your {label} is Rs.{amount}, which is below Twiggy's lowest-priced dish (Rs.92).",
+            details={"budget": amount, "min_dish_price": 92},
+        )
+
+
 async def _validate_dish_for_user(
     db: AsyncSession,
     user: User,
@@ -191,18 +207,7 @@ async def _validate_dish_for_user(
 ) -> None:
     active_diet = diet_override or user.diet
     active_allergens = allergens_override if allergens_override is not None else user.allergens
-    if user.budget <= 0:
-        raise GuardrailError(
-            "ZERO_OR_NEGATIVE_BUDGET",
-            f"Your profile budget is Rs.{user.budget}, so no paid order can be placed (lowest dish on Twiggy is Rs.92).",
-            details={"budget": user.budget, "min_dish_price": 92},
-        )
-    if user.budget < 92:
-        raise GuardrailError(
-            "UNFILLABLE_BUDGET",
-            f"Your profile budget is Rs.{user.budget}, which is below Twiggy's lowest-priced dish (Rs.92).",
-            details={"budget": user.budget, "min_dish_price": 92},
-        )
+    assert_fillable_budget(user.budget)
     if not rest.is_open:
         raise GuardrailError(
             "RESTAURANT_CLOSED",
@@ -261,6 +266,26 @@ async def _load_cart_bundle(
     return cart, rest, [(ci, d) for ci, d in rows]
 
 
+def _serialize_cart_item(
+    ci: CartItem, d: Dish, my_quantity: int | None = None
+) -> dict[str, Any]:
+    out = {
+        "dish_id": d.id,
+        "name": d.name,
+        "veg_type": d.veg_type,
+        "jain_friendly": d.jain_friendly,
+        "spice_level": d.spice_level,
+        "allergens": list(d.allergens or []),
+        "unit_price": d.price,
+        "quantity": ci.quantity,
+        "line_total": d.price * ci.quantity,
+        "added_by": ci.added_by,
+    }
+    if my_quantity is not None:
+        out["my_quantity"] = my_quantity
+    return out
+
+
 def _format_cart(
     user: User,
     cart: Cart | None,
@@ -268,21 +293,7 @@ def _format_cart(
     rows: list[tuple[CartItem, Dish]],
     members: list[GroupMember] | None = None,
 ) -> dict[str, Any]:
-    items = [
-        {
-            "dish_id": d.id,
-            "name": d.name,
-            "veg_type": d.veg_type,
-            "jain_friendly": d.jain_friendly,
-            "spice_level": d.spice_level,
-            "allergens": list(d.allergens or []),
-            "unit_price": d.price,
-            "quantity": ci.quantity,
-            "line_total": d.price * ci.quantity,
-            "added_by": ci.added_by,
-        }
-        for ci, d in rows
-    ]
+    items = [_serialize_cart_item(ci, d) for ci, d in rows]
     total = sum(i["line_total"] for i in items)
     eta = (
         compute_eta_minutes(max(d.prep_minutes for _, d in rows), rest.lat, rest.lng, user.lat, user.lng)
@@ -489,6 +500,8 @@ async def svc_add_to_cart(
     replace_cart: bool = False,
     set_quantity: bool = False,
     added_by: str | None = None,
+    max_total: int | None = None,
+    commit: bool = True,
 ) -> dict[str, Any]:
     if not 0 <= quantity <= 50:
         raise GuardrailError("INVALID_QUANTITY", "Quantity must be between 0 and 50.")
@@ -507,6 +520,11 @@ async def svc_add_to_cart(
         )
         if cart is None or item is None:
             return await svc_view_cart(db, user)
+        await db.execute(
+            delete(GroupItemContribution).where(
+                GroupItemContribution.cart_id == cart.id, GroupItemContribution.dish_id == norm_dish_id
+            )
+        )
         await db.delete(item)
         await db.flush()
         if not (await db.execute(select(CartItem.id).where(CartItem.cart_id == cart.id).limit(1))).first():
@@ -514,6 +532,9 @@ async def svc_add_to_cart(
         cart.updated_at = utc_now()
         await db.commit()
         return await _publish_cart(db, user)
+
+    if max_total is not None:
+        assert_fillable_budget(max_total, "spending limit")
 
     dish = (await db.execute(select(Dish).where(Dish.id == norm_dish_id))).scalar_one_or_none()
     if dish is None:
@@ -526,17 +547,35 @@ async def svc_add_to_cart(
         db, user, dish, rest, diet_override=eff_diet, allergens_override=eff_allergens
     )
 
+    if existing_cart and not replace_cart and existing_cart.restaurant_id and existing_cart.restaurant_id != rest.id:
+        raise GuardrailError(
+            "DIFFERENT_RESTAURANT",
+            f"Your cart has items from {existing_cart.restaurant_id}. Clear cart or set replace_cart=true to switch to {rest.id}.",
+            http_status=status.HTTP_409_CONFLICT,
+            details={"current_restaurant_id": existing_cart.restaurant_id, "new_restaurant_id": rest.id},
+        )
+
+    if max_total is not None:
+        if replace_cart or existing_cart is None:
+            projected_total = dish.price * quantity
+        else:
+            _, _, cur_rows = await _load_cart_bundle(db, user.id)
+            cur_qty = next((ci.quantity for ci, d in cur_rows if d.id == dish.id), 0)
+            other_total = sum(d.price * ci.quantity for ci, d in cur_rows if d.id != dish.id)
+            target_qty = quantity if set_quantity else cur_qty + quantity
+            projected_total = other_total + dish.price * target_qty
+        if projected_total > max_total:
+            raise GuardrailError(
+                "EXPLICIT_BUDGET_EXCEEDED",
+                f"That would bring your cart total to Rs.{projected_total}, which exceeds your Rs.{max_total} spending limit.",
+                details={"projected_total": projected_total, "explicit_budget": max_total},
+            )
+
     cart = existing_cart or await _get_or_create_cart(db, user.id)
     if replace_cart:
         # Unconditional clear enables same-restaurant swaps inside the 8-tool MCP contract.
+        await db.execute(delete(GroupItemContribution).where(GroupItemContribution.cart_id == cart.id))
         await db.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
-    elif cart.restaurant_id and cart.restaurant_id != rest.id:
-        raise GuardrailError(
-            "DIFFERENT_RESTAURANT",
-            f"Your cart has items from {cart.restaurant_id}. Clear cart or set replace_cart=true to switch to {rest.id}.",
-            http_status=status.HTTP_409_CONFLICT,
-            details={"current_restaurant_id": cart.restaurant_id, "new_restaurant_id": rest.id},
-        )
 
     cart.restaurant_id = rest.id
     item = (
@@ -566,6 +605,9 @@ async def svc_add_to_cart(
         item.quantity = new_qty
 
     cart.updated_at = utc_now()
+    if not commit:
+        await db.flush()
+        return {}
     await db.commit()
     return await _publish_cart(db, user)
 
@@ -595,6 +637,11 @@ async def svc_update_cart_item(db: AsyncSession, user: User, dish_id: str, quant
         raise GuardrailError("ITEM_NOT_IN_CART", f"Dish '{dish_id}' is not in your cart.", status.HTTP_404_NOT_FOUND)
 
     if quantity <= 0:
+        await db.execute(
+            delete(GroupItemContribution).where(
+                GroupItemContribution.cart_id == cart.id, GroupItemContribution.dish_id == item.dish_id
+            )
+        )
         await db.delete(item)
     else:
         dish = (await db.execute(select(Dish).where(Dish.id == item.dish_id))).scalar_one()
@@ -604,6 +651,26 @@ async def svc_update_cart_item(db: AsyncSession, user: User, dish_id: str, quant
             db, user, dish, rest, diet_override=eff_diet, allergens_override=eff_allergens
         )
         item.quantity = quantity
+        contribs = (
+            await db.execute(
+                select(GroupItemContribution)
+                .where(GroupItemContribution.cart_id == cart.id, GroupItemContribution.dish_id == item.dish_id)
+                .order_by(GroupItemContribution.id.desc())
+            )
+        ).scalars().all()
+        if contribs:
+            excess = sum(c.quantity for c in contribs) - quantity
+            for c in contribs:
+                if excess <= 0:
+                    break
+                if c.quantity <= excess:
+                    excess -= c.quantity
+                    await db.delete(c)
+                else:
+                    c.quantity -= excess
+                    excess = 0
+            await db.flush()
+            item.added_by = await _refresh_item_added_by(db, cart.id, item.dish_id)
     await db.flush()
 
     if not (await db.execute(select(CartItem.id).where(CartItem.cart_id == cart.id).limit(1))).first():
@@ -616,6 +683,7 @@ async def svc_update_cart_item(db: AsyncSession, user: User, dish_id: str, quant
 async def svc_clear_cart(db: AsyncSession, user: User) -> dict[str, Any]:
     cart = (await db.execute(select(Cart).where(Cart.user_id == user.id))).scalar_one_or_none()
     if cart is not None:
+        await db.execute(delete(GroupItemContribution).where(GroupItemContribution.cart_id == cart.id))
         await db.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
         await db.execute(delete(GroupMember).where(GroupMember.cart_id == cart.id))
         cart.restaurant_id = None
@@ -625,7 +693,7 @@ async def svc_clear_cart(db: AsyncSession, user: User) -> dict[str, Any]:
     return await _publish_cart(db, user)
 
 
-async def svc_preview_order(db: AsyncSession, user: User) -> dict[str, Any]:
+async def svc_preview_order(db: AsyncSession, user: User, max_total: int | None = None) -> dict[str, Any]:
     cart, rest, rows = await _load_cart_bundle(db, user.id)
     if not rows or rest is None or cart is None:
         raise GuardrailError("EMPTY_CART", "Your cart is empty. Add a dish before previewing.")
@@ -637,6 +705,12 @@ async def svc_preview_order(db: AsyncSession, user: User) -> dict[str, Any]:
 
     summary = _format_cart(user, cart, rest, rows, members=members)
     total = summary["total"]
+    if max_total is not None and total > max_total:
+        raise GuardrailError(
+            "EXPLICIT_BUDGET_EXCEEDED",
+            f"Your cart total Rs.{total} exceeds your Rs.{max_total} spending limit.",
+            details={"projected_total": total, "explicit_budget": max_total},
+        )
     cart_hash = compute_cart_hash(user.id, rest.id, [(d.id, ci.quantity) for ci, d in rows], user.address, total)
     high_value_ack = total > HIGH_VALUE_THRESHOLD
     conf = OrderConfirmation(
@@ -738,6 +812,7 @@ async def svc_place_order(
         confirmation_id=conf.id,
     )
     db.add(order)
+    await db.execute(delete(GroupItemContribution).where(GroupItemContribution.cart_id == cart.id))
     await db.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
     await db.execute(delete(GroupMember).where(GroupMember.cart_id == cart.id))
     cart.restaurant_id = None
@@ -978,11 +1053,45 @@ async def svc_start_group_order(db: AsyncSession, host: User) -> dict[str, Any]:
     return {"group_code": cart.group_code, "share_path": f"/join/{cart.group_code}"}
 
 
-async def svc_get_group_cart(db: AsyncSession, group_code: str) -> dict[str, Any]:
+async def svc_get_group_cart(
+    db: AsyncSession, group_code: str, viewer_member_id: str | None = None
+) -> dict[str, Any]:
     cart, host = await _resolve_group_bundle(db, group_code)
     _, rest, rows = await _load_cart_bundle(db, host.id)
     eff_diet, eff_allergens, members = await _effective_group_constraints(db, host, cart)
-    cart_data = _format_cart(host, cart, rest, rows, members=members)
+
+    my_contribs: dict[str, int] = {}
+    if viewer_member_id:
+        c_rows = (
+            await db.execute(
+                select(GroupItemContribution).where(
+                    GroupItemContribution.cart_id == cart.id,
+                    GroupItemContribution.member_id == viewer_member_id.strip(),
+                )
+            )
+        ).scalars().all()
+        my_contribs = {c.dish_id: c.quantity for c in c_rows}
+
+    items = [_serialize_cart_item(ci, d, my_quantity=my_contribs.get(d.id, 0)) for ci, d in rows]
+    total = sum(i["line_total"] for i in items)
+    eta = (
+        compute_eta_minutes(max(d.prep_minutes for _, d in rows), rest.lat, rest.lng, host.lat, host.lng)
+        if rest and rows
+        else None
+    )
+    # Minimal guest-facing cart: omit host address, budget, cart_id, and member IDs/profiles.
+    cart_data = {
+        "group_code": cart.group_code,
+        "restaurant": (
+            {"id": rest.id, "name": rest.name, "city": rest.city, "cuisine": rest.cuisine, "is_open": rest.is_open}
+            if rest
+            else None
+        ),
+        "items": items,
+        "total": total,
+        "eta_minutes": eta,
+        "member_count": len(members),
+    }
 
     # Filter available dishes using the combined group diet + union of all member allergens
     safe_user = SimpleNamespace(
@@ -1036,7 +1145,7 @@ async def svc_join_group(
     await db.refresh(member)
 
     await _publish_cart(db, host)
-    bundle = await svc_get_group_cart(db, group_code)
+    bundle = await svc_get_group_cart(db, group_code, viewer_member_id=member.id)
     _, _, rows = await _load_cart_bundle(db, host.id)
     eff_diet = bundle["effective_diet"]
     eff_allergens = bundle["effective_allergens"]
@@ -1052,9 +1161,25 @@ async def svc_join_group(
     return {"member_id": member.id, "name": member.name, "incompatible_items": incompatible_items, **bundle}
 
 
+async def _refresh_item_added_by(db: AsyncSession, cart_id: str, dish_id: str) -> str | None:
+    rows = (
+        await db.execute(
+            select(GroupMember.name)
+            .join(GroupItemContribution, GroupItemContribution.member_id == GroupMember.id)
+            .where(GroupItemContribution.cart_id == cart_id, GroupItemContribution.dish_id == dish_id)
+            .order_by(GroupMember.created_at.asc())
+        )
+    ).scalars().all()
+    unique_names = list(dict.fromkeys(rows))
+    return ", ".join(unique_names)[:80] if unique_names else None
+
+
 async def svc_group_add_item(
     db: AsyncSession, group_code: str, member_id: str, dish_id: str, quantity: int = 1
 ) -> dict[str, Any]:
+    if not 0 <= quantity <= 50:
+        raise GuardrailError("INVALID_QUANTITY", "Quantity must be between 0 and 50.")
+
     cart, host = await _resolve_group_bundle(db, group_code)
     member = (
         await db.execute(
@@ -1063,5 +1188,116 @@ async def svc_group_add_item(
     ).scalar_one_or_none()
     if member is None:
         raise GuardrailError("MEMBER_NOT_FOUND", "Join the group order first before adding items.", status.HTTP_404_NOT_FOUND)
-    await svc_add_to_cart(db, host, dish_id, quantity=quantity, added_by=member.name)
-    return await svc_get_group_cart(db, group_code)
+
+    norm_dish_id = dish_id.strip().upper()
+    if quantity == 0:
+        contrib = (
+            await db.execute(
+                select(GroupItemContribution).where(
+                    GroupItemContribution.cart_id == cart.id,
+                    GroupItemContribution.member_id == member.id,
+                    GroupItemContribution.dish_id == norm_dish_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if contrib is not None:
+            removed_qty = contrib.quantity
+            await db.delete(contrib)
+            await db.flush()
+            item = (
+                await db.execute(
+                    select(CartItem).where(CartItem.cart_id == cart.id, CartItem.dish_id == norm_dish_id)
+                )
+            ).scalar_one_or_none()
+            if item is not None:
+                remaining = item.quantity - removed_qty
+                if remaining <= 0:
+                    await db.delete(item)
+                else:
+                    item.quantity = remaining
+                    item.added_by = await _refresh_item_added_by(db, cart.id, norm_dish_id)
+            await db.flush()
+            if not (await db.execute(select(CartItem.id).where(CartItem.cart_id == cart.id).limit(1))).first():
+                cart.restaurant_id = None
+            cart.updated_at = utc_now()
+            await db.commit()
+            await _publish_cart(db, host)
+        return await svc_get_group_cart(db, group_code, viewer_member_id=member.id)
+
+    await svc_add_to_cart(db, host, norm_dish_id, quantity=quantity, added_by=member.name, commit=False)
+    contrib = (
+        await db.execute(
+            select(GroupItemContribution).where(
+                GroupItemContribution.cart_id == cart.id,
+                GroupItemContribution.member_id == member.id,
+                GroupItemContribution.dish_id == norm_dish_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if contrib is None:
+        db.add(GroupItemContribution(cart_id=cart.id, member_id=member.id, dish_id=norm_dish_id, quantity=quantity))
+    else:
+        contrib.quantity += quantity
+    await db.flush()
+    item = (
+        await db.execute(
+            select(CartItem).where(CartItem.cart_id == cart.id, CartItem.dish_id == norm_dish_id)
+        )
+    ).scalar_one_or_none()
+    if item is not None:
+        item.added_by = await _refresh_item_added_by(db, cart.id, norm_dish_id)
+    await db.commit()
+    await _publish_cart(db, host)
+    return await svc_get_group_cart(db, group_code, viewer_member_id=member.id)
+
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def get_ist_meal_slot(now: datetime | None = None) -> tuple[str, str, list[str]]:
+    local = (now or utc_now()).astimezone(IST)
+    h = local.hour
+    if 6 <= h < 11:
+        return "breakfast", "Breakfast picks", ["South Indian", "Cafe"]
+    if 11 <= h < 15:
+        return "lunch", "Lunch picks", ["North Indian", "Biryani", "South Indian"]
+    if 15 <= h < 18:
+        return "snacks", "Evening snacks", ["Street Food", "Cafe", "Desserts"]
+    if 18 <= h < 22:
+        return "dinner", "Dinner picks", ["North Indian", "Biryani", "Chinese", "Coastal"]
+    return "late_night", "Late-night options", []
+
+
+async def svc_get_time_recommendations(
+    db: AsyncSession, user: User, now: datetime | None = None, limit: int = 3
+) -> dict[str, Any]:
+    slot, label, cuisines = get_ist_meal_slot(now)
+    if user.budget < 92:
+        return {"slot": slot, "label": label, "items": []}
+
+    seen_dishes: set[str] = set()
+    picks: list[dict[str, Any]] = []
+    search_cuisines = [*cuisines, None] if cuisines else [None]
+    for c in search_cuisines:
+        rows = await svc_search_restaurants(
+            db, user, cuisine=c, max_price=user.budget, only_open=True, limit=4
+        )
+        for r in rows:
+            for d in r.get("sample_dishes") or []:
+                if d["id"] in seen_dishes:
+                    continue
+                seen_dishes.add(d["id"])
+                picks.append(
+                    {
+                        "dish_id": d["id"],
+                        "name": d["name"],
+                        "restaurant_id": r["id"],
+                        "restaurant_name": r["name"],
+                        "cuisine": r["cuisine"],
+                        "price": d["price"],
+                        "eta_minutes": d["eta_minutes"],
+                    }
+                )
+                if len(picks) >= limit:
+                    return {"slot": slot, "label": label, "items": picks}
+    return {"slot": slot, "label": label, "items": picks}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
+  ApiError,
   CartData,
   clearToken,
   getInitialTheme,
@@ -10,6 +11,7 @@ import {
   setAppTheme,
   streamSse,
   ThemeMode,
+  TimeRecommendations,
   ToolTrace,
   UserProfile,
   UsualOrder,
@@ -37,6 +39,7 @@ function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
   const [cart, setCart] = useState<CartData | null>(null);
   const [orders, setOrders] = useState<OrderData[]>([]);
   const [usuals, setUsuals] = useState<UsualOrder[]>([]);
+  const [timeRecs, setTimeRecs] = useState<TimeRecommendations | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
@@ -44,6 +47,7 @@ function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [mobileTab, setMobileTab] = useState<"chat" | "cart">("chat");
   const [actionError, setActionError] = useState("");
+  const [lastFailedPrompt, setLastFailedPrompt] = useState("");
   const messagesRef = useRef<ChatMessage[]>([]);
   messagesRef.current = messages;
   const chatAbortRef = useRef<AbortController | null>(null);
@@ -54,11 +58,21 @@ function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
     const [c, o, p] = await Promise.all([
       api<CartData>("/api/cart"),
       api<{ orders: OrderData[] }>("/api/orders"),
-      api<{ usuals: UsualOrder[] }>("/api/preferences"),
+      api<{ usuals: UsualOrder[]; time_recommendations?: TimeRecommendations }>("/api/preferences"),
     ]);
     setCart(c);
     setOrders(o.orders);
     setUsuals(p.usuals);
+    if (p.time_recommendations) setTimeRecs(p.time_recommendations);
+    if (!c.active_preview) {
+      setPendingPreview(null);
+    } else {
+      setPendingPreview({
+        ...c,
+        confirmation_id: c.active_preview.confirmation_id,
+        high_value_ack_required: c.active_preview.high_value_ack_required,
+      });
+    }
   }, []);
 
   async function runAction(fallback: string, fn: () => Promise<void>) {
@@ -76,11 +90,22 @@ function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
       return;
     }
     api<UserProfile>("/api/profile")
-      .then((u) => {
+      .then(async (u) => {
         setUser(u);
-        return refreshWorkspace();
+        try {
+          await refreshWorkspace();
+        } catch (err) {
+          setActionError(err instanceof Error ? err.message : "Failed to load workspace");
+        }
       })
-      .catch(() => clearToken())
+      .catch((err) => {
+        if (err instanceof ApiError && err.status === 401) {
+          clearToken();
+          setUser(null);
+        } else {
+          setActionError(err instanceof Error ? err.message : "Unable to reach server");
+        }
+      })
       .finally(() => setBooting(false));
   }, [refreshWorkspace]);
 
@@ -176,7 +201,7 @@ function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
         {
           id: `ord_${Date.now()}`,
           role: "status",
-          content: `Order placed at ${ord.restaurant_name} · ₹${ord.total} · ~${ord.eta_minutes} min`,
+          content: `Order #${ord.id.slice(0, 8).toUpperCase()} placed at ${ord.restaurant_name} · ₹${ord.total} · ~${ord.eta_minutes} min`,
         },
       ]);
       await refreshWorkspace();
@@ -185,6 +210,7 @@ function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
   }
 
   async function handleSend(text: string) {
+    if (streaming) return;
     chatAbortRef.current?.abort();
     const ctrl = new AbortController();
     chatAbortRef.current = ctrl;
@@ -198,7 +224,7 @@ function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
 
     setMessages((prev) => [...prev, userMsg, { id: assistantId, role: "assistant", content: "", tools: [] }]);
     setStreaming(true);
-    setPendingPreview(null);
+    setLastFailedPrompt("");
 
     try {
       await streamSse(
@@ -247,6 +273,7 @@ function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
               )
             );
           } else if (evt.type === "error") {
+            setLastFailedPrompt(text);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId ? { ...m, content: String(evt.message || "Error") } : m
@@ -258,12 +285,13 @@ function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
       );
       await refreshWorkspace();
     } catch (err) {
-      const msg =
-        err instanceof DOMException && err.name === "AbortError"
-          ? "Stopped."
-          : err instanceof Error
-          ? err.message
-          : "Failed to reach Genie";
+      const isAbort = err instanceof DOMException && err.name === "AbortError";
+      if (!isAbort) setLastFailedPrompt(text);
+      const msg = isAbort
+        ? "Stopped."
+        : err instanceof Error
+        ? err.message
+        : "Failed to reach Genie";
       setMessages((prev) =>
         prev.map((m) => (m.id === assistantId && (!m.content || msg !== "Stopped.") ? { ...m, content: msg } : m))
       );
@@ -277,6 +305,33 @@ function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
     return (
       <main className="min-h-dvh flex items-center justify-center text-sm text-ink-muted bg-canvas">
         Loading Twiggy Genie…
+      </main>
+    );
+  }
+
+  if (!user && getToken() && actionError) {
+    return (
+      <main className="min-h-dvh flex items-center justify-center p-6 bg-canvas text-ink">
+        <div className="max-w-md w-full bg-surface rounded-2xl border border-hairline p-6 text-center space-y-4">
+          <h1 className="text-base font-medium text-ink">Couldn&apos;t reconnect to Twiggy Genie</h1>
+          <p className="text-xs text-red-600 dark:text-red-400">{actionError}</p>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="h-9 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-medium cursor-pointer"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="h-9 px-4 rounded-lg border border-hairline hover:bg-subtle text-xs text-ink-2 cursor-pointer"
+            >
+              Sign out
+            </button>
+          </div>
+        </div>
       </main>
     );
   }
@@ -323,9 +378,20 @@ function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
           className="bg-red-500/10 border-b border-red-500/30 px-6 py-2 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-3"
         >
           <span>{actionError}</span>
-          <button type="button" onClick={() => setActionError("")} className="font-medium underline cursor-pointer shrink-0">
-            Dismiss
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                void runAction("Failed to refresh workspace", () => refreshWorkspace())
+              }
+              className="font-medium underline cursor-pointer"
+            >
+              Retry
+            </button>
+            <button type="button" onClick={() => setActionError("")} className="font-medium underline cursor-pointer">
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -366,10 +432,15 @@ function GenieApp({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
           <ChatPanel
             messages={messages}
             usuals={usuals}
+            timeRecs={timeRecs}
             streaming={streaming}
             pendingPreview={pendingPreview}
             confirmBusy={confirmBusy}
+            lastFailedPrompt={lastFailedPrompt}
             onSend={(t) => void handleSend(t)}
+            onRetryFailed={() => {
+              if (lastFailedPrompt) void handleSend(lastFailedPrompt);
+            }}
             onStopStream={handleStopStream}
             onConfirmOrder={() => void handleConfirmOrder()}
           />

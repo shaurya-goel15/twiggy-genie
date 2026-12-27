@@ -18,8 +18,10 @@ from app.services import (
     svc_add_to_cart,
     svc_cancel_order,
     svc_clear_cart,
+    svc_get_active_confirmation,
     svc_get_group_cart,
     svc_get_menu,
+    svc_get_time_recommendations,
     svc_get_usuals,
     svc_group_add_item,
     svc_join_group,
@@ -116,12 +118,18 @@ async def get_menu(
 async def get_preferences(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
-    return {"usuals": await svc_get_usuals(db, user)}
+    return {
+        "usuals": await svc_get_usuals(db, user),
+        "time_recommendations": await svc_get_time_recommendations(db, user),
+    }
 
 
 @commerce_router.get("/cart")
 async def view_cart(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    return await svc_view_cart(db, user)
+    return {
+        **(await svc_view_cart(db, user)),
+        "active_preview": await svc_get_active_confirmation(db, user),
+    }
 
 
 @commerce_router.post("/cart/items")
@@ -153,8 +161,10 @@ async def start_group_order(
 
 
 @commerce_router.get("/group/{code}")
-async def get_group_order(code: str, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    return await svc_get_group_cart(db, code)
+async def get_group_order(
+    code: str, member_id: str | None = Query(default=None), db: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    return await svc_get_group_cart(db, code, viewer_member_id=member_id)
 
 
 @commerce_router.post("/group/{code}/join")

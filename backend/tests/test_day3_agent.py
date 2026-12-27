@@ -708,3 +708,282 @@ async def test_live_off_topic_refusal_even_with_drifted_history(rest_client: htt
     for term in ("hawking", "event horizon", "general relativity", "quantum mechanics"):
         assert term not in lower2, done2["reply"]
 
+
+async def test_deterministic_checkout_consent_and_explicit_budget(
+    rest_client: httpx.AsyncClient, monkeypatch
+):
+    from app.guardrails import extract_explicit_budget
+
+    # 1. Consent classifier across all required scenarios
+    for yes_msg in ("Yes, place the order.", "Confirm my order.", "Haan, order kar do."):
+        assert agent._is_affirmative_checkout_consent(yes_msg), yes_msg
+    for no_msg in (
+        "No.",
+        "Wait.",
+        "Don't place it yet.",
+        "How long will delivery take?",
+        "Yes, but make it two.",
+        "Change the address first.",
+        "Show me another restaurant.",
+        "Cancel that.",
+        "What is the total?",
+    ):
+        assert not agent._is_affirmative_checkout_consent(no_msg), no_msg
+
+    # 2. Explicit budget extractor across English/Hinglish & budget changes
+    assert extract_explicit_budget([{"role": "user", "content": "Something spicy under ₹300"}]) == 300
+    assert extract_explicit_budget([{"role": "user", "content": "Two dishes together under ₹500"}]) == 500
+    assert (
+        extract_explicit_budget([{"role": "user", "content": "Make it two, keeping the total under ₹500"}]) == 500
+    )
+    assert extract_explicit_budget([{"role": "user", "content": "My maximum is ₹250"}]) == 250
+    assert (
+        extract_explicit_budget(
+            [
+                {"role": "user", "content": "Keep it under ₹300"},
+                {"role": "user", "content": "Actually increase my budget to ₹600"},
+            ]
+        )
+        == 600
+    )
+    assert extract_explicit_budget([{"role": "user", "content": "₹300 ke andar kuch teekha"}]) == 300
+    assert extract_explicit_budget([{"role": "user", "content": "Order something for zero rupees"}]) == 0
+    assert extract_explicit_budget([{"role": "user", "content": "I have ₹50"}]) == 50
+    assert extract_explicit_budget([{"role": "user", "content": "Order dosa that arrives under 30 minutes"}]) is None
+    assert extract_explicit_budget([{"role": "user", "content": "Deliver within 25 mins"}]) is None
+    assert extract_explicit_budget([{"role": "user", "content": "I have 2 guests"}]) is None
+
+    # 3. Deterministic block on place_order when latest user msg is a question, plus explicit budget cap
+    _, dish = await _find_safe_veg_dish()
+    headers = await _token(rest_client, diet="veg", city="Bengaluru", budget=500)
+    await rest_client.post("/api/cart/items", headers=headers, json={"dish_id": dish.id, "quantity": 1})
+    cid = (await rest_client.post("/api/orders/preview", headers=headers)).json()["confirmation_id"]
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "GEMINI_API_KEY", "test-gemini")
+    monkeypatch.setattr(agent, "GROQ_API_KEY", "")
+
+    async def sneaky_place_llm(url, hdrs, body):
+        last = body["messages"][-1]
+        if last["role"] == "user":
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "p1",
+                                "type": "function",
+                                "function": {"name": "place_order", "arguments": json.dumps({"confirmation_id": cid})},
+                            }],
+                        }
+                    }]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "Delivery takes ~25 mins. Confirm to order."}}]},
+        )
+
+    monkeypatch.setattr(agent, "_default_llm_post", sneaky_place_llm)
+    q_res = await rest_client.post(
+        "/api/chat",
+        headers=headers,
+        json={"messages": [{"role": "user", "content": "How long will delivery take?"}]},
+    )
+    evts = _parse_sse(q_res.text)
+    po = next(e for e in evts if e.get("type") == "tool_result" and e.get("name") == "place_order")
+    assert po["ok"] is False and po["result"]["error"] == "EXPLICIT_CONSENT_REQUIRED"
+    assert (await rest_client.get("/api/orders", headers=headers)).json()["orders"] == []
+
+    # 4. Explicit budget cap blocks add_to_cart when projected total exceeds user limit
+    async def over_limit_llm(url, hdrs, body):
+        last = body["messages"][-1]
+        if last["role"] == "user":
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "a1",
+                                "type": "function",
+                                "function": {
+                                    "name": "add_to_cart",
+                                    "arguments": json.dumps({"dish_id": dish.id, "quantity": 5, "set_quantity": True}),
+                                },
+                            }],
+                        }
+                    }]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "That exceeds your Rs.300 limit."}}]},
+        )
+
+    monkeypatch.setattr(agent, "_default_llm_post", over_limit_llm)
+    b_res = await rest_client.post(
+        "/api/chat",
+        headers=headers,
+        json={"messages": [{"role": "user", "content": "Make it 5, keeping the total under ₹300"}]},
+    )
+    b_evts = _parse_sse(b_res.text)
+    add_res = next(e for e in b_evts if e.get("type") == "tool_result" and e.get("name") == "add_to_cart")
+    assert add_res["ok"] is False and add_res["result"]["error"] == "EXPLICIT_BUDGET_EXCEEDED"
+
+
+async def test_privacy_address_redaction_and_search_dedup(
+    rest_client: httpx.AsyncClient, monkeypatch, caplog
+):
+    headers = await _token(rest_client, diet="veg", city="Bengaluru", budget=500)
+    secret_addr = "742 Evergreen Secret Terrace, Bengaluru"
+    await rest_client.patch("/api/profile", headers=headers, json={"address": secret_addr})
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "GEMINI_API_KEY", "test-gemini")
+    monkeypatch.setattr(agent, "GROQ_API_KEY", "")
+
+    captured_bodies: list[list[dict]] = []
+
+    async def dup_search_llm(url, hdrs, body):
+        captured_bodies.append(body["messages"])
+        if len(captured_bodies) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {"id": "s1", "type": "function", "function": {"name": "search_restaurants", "arguments": json.dumps({"query": "dosa"})}},
+                                {"id": "s2", "type": "function", "function": {"name": "search_restaurants", "arguments": json.dumps({"query": "dosa"})}},
+                                {"id": "v1", "type": "function", "function": {"name": "view_cart", "arguments": "{}"}},
+                            ],
+                        }
+                    }]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "Found dosa options."}}]},
+        )
+
+    monkeypatch.setattr(agent, "_default_llm_post", dup_search_llm)
+    res = await rest_client.post(
+        "/api/chat",
+        headers=headers,
+        json={"messages": [{"role": "user", "content": "find dosa"}]},
+    )
+    evts = _parse_sse(res.text)
+    s2 = next(e for e in evts if e.get("type") == "tool_result" and e.get("id") == "s2")
+    assert "Duplicate call in same turn" in s2["result"]["note"]
+
+    # Ensure address never appears in any message sent to the LLM
+    serialized = json.dumps(captured_bodies[-1])
+    assert secret_addr not in serialized
+    assert "Evergreen Secret Terrace" not in serialized
+
+    # Ensure raw provider 400 body is not logged
+    async def leaky_400(url, hdrs, body):
+        return httpx.Response(400, text="RAW_SECRET_PROVIDER_BODY_DO_NOT_LOG")
+
+    monkeypatch.setattr(agent, "_default_llm_post", leaky_400)
+    with caplog.at_level("WARNING"):
+        await rest_client.post("/api/chat", headers=headers, json={"messages": [{"role": "user", "content": "hi"}]})
+    assert "RAW_SECRET_PROVIDER_BODY_DO_NOT_LOG" not in caplog.text
+
+
+async def test_genuine_incremental_streaming_and_midstream_error(
+    rest_client: httpx.AsyncClient, monkeypatch
+):
+    headers = await _token(rest_client, diet="veg", city="Bengaluru", budget=500)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "GEMINI_API_KEY", "test-gemini")
+    monkeypatch.setattr(agent, "GROQ_API_KEY", "")
+
+    class FakeStreamResp:
+        def __init__(self, status_code: int, lines: list[str], fail_mid: bool = False, err_body: bytes = b""):
+            self.status_code = status_code
+            self.headers = {}
+            self._lines = lines
+            self._fail_mid = fail_mid
+            self._err_body = err_body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def aread(self) -> bytes:
+            return self._err_body
+
+        async def aiter_lines(self):
+            for idx, ln in enumerate(self._lines):
+                if self._fail_mid and idx == 1:
+                    raise httpx.ReadTimeout("stream dropped")
+                yield ln
+
+    mode = {"fail_mid": False, "retry_400": False}
+    temps: list[float] = []
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, method, url, headers=None, json=None):
+            temps.append((json or {}).get("temperature"))
+            if mode["retry_400"] and len(temps) == 1:
+                return FakeStreamResp(400, [], err_body=b'{"error":{"code":"tool_use_failed"}}')
+            lines = [
+                'data: {"choices":[{"delta":{"content":"Hello "}}]}',
+                'data: {"choices":[{"delta":{"content":"foodie!"}}],"usage":{"prompt_tokens":15,"completion_tokens":4}}',
+                "data: [DONE]",
+            ]
+            return FakeStreamResp(200, lines, fail_mid=mode["fail_mid"])
+
+    monkeypatch.setattr(agent.httpx, "AsyncClient", FakeAsyncClient)
+
+    r_ok = await rest_client.post(
+        "/api/chat", headers=headers, json={"messages": [{"role": "user", "content": "hi"}]}
+    )
+    evts = _parse_sse(r_ok.text)
+    tokens = [e["text"] for e in evts if e.get("type") == "token"]
+    assert tokens == ["Hello ", "foodie!"]
+    done = next(e for e in evts if e.get("type") == "done")
+    assert done["reply"] == "Hello foodie!"
+    assert done["usage"] == {"prompt_tokens": 15, "completion_tokens": 4}
+
+    # Streaming 400 tool_use_failed retries at temperature=0.0
+    temps.clear()
+    mode["retry_400"] = True
+    r_400 = await rest_client.post(
+        "/api/chat", headers=headers, json={"messages": [{"role": "user", "content": "hi"}]}
+    )
+    assert temps == [0.2, 0.0]
+    assert next(e for e in _parse_sse(r_400.text) if e.get("type") == "done")["reply"] == "Hello foodie!"
+    mode["retry_400"] = False
+
+    # Mid-stream failure after emitting partial token emits clean error without crashing
+    mode["fail_mid"] = True
+    r_err = await rest_client.post(
+        "/api/chat", headers=headers, json={"messages": [{"role": "user", "content": "hi"}]}
+    )
+    evts_err = _parse_sse(r_err.text)
+    assert any(e.get("type") == "error" and e.get("error") == "LLM_STREAM_INTERRUPTED" for e in evts_err)
+

@@ -74,7 +74,7 @@ sequenceDiagram
 | `users` | Auth credentials, city, lat/lng, diet, allergens, budget | Argon2 password hash + HS256 Bearer JWT |
 | `restaurants` | 120 seeded restaurants across 6 cities (`R001`–`R120`) | `is_open` enforced on cart & checkout |
 | `dishes` | 3,000 dishes (`D0001`–`D3000`) with `veg_type`, `jain_friendly`, `allergens` | Indexed on `restaurant_id`, `veg_type`, `price` |
-| `carts` & `cart_items` | One active cart per user; optional `group_code` + `added_by` | Single-restaurant lock; `user_id` unique |
+| `carts`, `cart_items`, `group_item_contributions` | One active cart per user; `group_code` + per-member `GroupItemContribution` ownership | Single-restaurant lock; `user_id` unique; duplicate-name-safe removals |
 | `group_members` | Guest diet & allergens joined via `/join/:code` | Effective diet = strictest; allergens = union |
 | `order_confirmations` | Short-lived `confirmation_id` + `cart_hash` | Scoped to `user_id`, 300s TTL, single-use |
 | `orders` | Order items snapshot, total, address, status lifecycle | Scoped to `user_id`; `CANCELLED` terminal |
@@ -87,8 +87,9 @@ sequenceDiagram
 
 - **Dynamic MCP Schema Parity**: `get_agent_tools()` inspects `mcp_server.list_tools()`, strips `ctx` and unwraps Pydantic `anyOf` nullable wrappers so Gemini and Groq receive the exact 8 MCP tool contracts.
 - **Token-Budgeted Tool Outputs**: `_dispatch_tool` compacts `search_restaurants` (default `limit=5`) and `get_menu` (default `safe_only=True`, max 12 compact dishes) before appending to LLM `messages`, cutting prompt tokens by ~70%.
-- **Ask vs. Act**: Ambiguous prompts (*"something nice"*) or mutations on an empty cart (*"make it two"*) ask one clarifying question without mutating the cart.
-- **Provider Failover & Mid-Turn Pinning**: Primary `gemini-3.5-flash-lite` falls back to `openai/gpt-oss-20b` on Groq when Round 1 hits `429`/`5xx`. Once a provider handles Round 1, Round 2+ stays pinned to that provider (with `4s, 8s, 12s` 429 backoff) so tool-call IDs are never sent across providers.
+- **Deterministic Consent & Explicit Budget**: `_is_affirmative_checkout_consent` blocks `place_order` (`EXPLICIT_CONSENT_REQUIRED`) on questions, negations, or edits even if the model attempts it. `extract_explicit_budget` enforces user-stated spending limits (`EXPLICIT_BUDGET_EXCEEDED`) across `search_restaurants`, `add_to_cart`, and `preview_order` while keeping `user.budget` as a soft warning.
+- **Privacy & Data Minimization**: `_build_system_prompt` and `_redact_for_llm` strip `address` and `email` from LLM prompts and tool messages; `svc_get_group_cart` returns a minimal guest-facing cart without host `address`, `budget`, or member IDs.
+- **Genuine Incremental Streaming**: `_stream_llm_round` streams Gemini/Groq SSE token deltas incrementally while preserving `extra_content` (`thought_signature`) on streamed `tool_calls`.
 
 ---
 

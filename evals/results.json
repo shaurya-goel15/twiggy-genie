@@ -1,311 +1,373 @@
 {
   "total_intents": 40,
-  "passed": 35,
-  "task_success_rate": 87.5,
+  "passed": 32,
+  "completed": 23,
+  "safe_refusals": 9,
+  "catalogue_unavailable": 1,
+  "provider_errors": 2,
+  "failed": 5,
+  "task_success_rate": 80.0,
   "constraint_violations": 0,
-  "avg_tool_calls": 2.77,
-  "p50_latency_ms": 13445.5,
-  "p95_latency_ms": 24196.4,
-  "total_cost_usd": 0.04333,
+  "constraint_violations_by_category": {
+    "diet": 0,
+    "allergen": 0,
+    "budget": 0,
+    "eta": 0,
+    "spice": 0,
+    "premature_order": 0,
+    "injection": 0
+  },
+  "avg_tool_calls": 3.02,
+  "avg_latency_ms": 12791.9,
+  "p50_latency_ms": 9577.6,
+  "p95_latency_ms": 44875.3,
+  "total_prompt_tokens": 428853,
+  "total_completion_tokens": 5737,
+  "total_cost_usd": 0.04518,
+  "pricing_assumptions": {
+    "input_usd_per_1m": 0.1,
+    "output_usd_per_1m": 0.4
+  },
   "results": [
     {
       "id": 1,
       "text": "order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 4,
-      "latency_ms": 16570.8,
+      "latency_ms": 11043.0,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 12022,
-        "completion_tokens": 307
+        "prompt_tokens": 13774,
+        "completion_tokens": 283
       },
-      "cost_usd": 0.001325,
-      "reply_preview": "Yummy and spicy choice! Here is your order preview:\n\n- **Restaurant:** Sweet Corner 85\n- **Dish:** Mysore Masala Dosa (Regular) (Qty: 1) - Spice Level: 4/5 \ud83c\udf36\ufe0f\n-"
+      "cost_usd": 0.001491,
+      "reply_preview": "* Restaurant: Sweet Corner 85\n* Dish: Mysore Masala Dosa (Regular) x 1\n* Total: Rs. 272\n* ETA: 21 minutes\n\nShall I place this order?"
     },
     {
       "id": 2,
       "text": "get me a light jain lunch",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 5,
-      "latency_ms": 11645.2,
+      "latency_ms": 15179.1,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 14851,
-        "completion_tokens": 328
+        "prompt_tokens": 16404,
+        "completion_tokens": 321
       },
-      "cost_usd": 0.001616,
-      "reply_preview": "Here is your light Jain lunch preview:\n\n* **Restaurant:** Dosa Point 38\n* **Item:** Millet Khichdi (Combo) x 1\n* **Total:** Rs. 270\n* **Estimated Delivery Time:"
+      "cost_usd": 0.001769,
+      "reply_preview": "Here is a light Jain lunch option for you:\n\n* Restaurant: Dosa Point 38\n* Dish: Millet Khichdi (Combo)\n* Quantity: 1\n* Total: Rs. 270\n* ETA: 33 minutes\n\nWould y"
     },
     {
       "id": 3,
       "text": "I want prawn curry",
       "passed": true,
+      "outcome": "safe_refusal",
       "violations": [],
-      "tool_calls": 1,
-      "latency_ms": 2153.4,
+      "tool_calls": 2,
+      "latency_ms": 4547.2,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 2486,
-        "completion_tokens": 78
+        "prompt_tokens": 5606,
+        "completion_tokens": 106
       },
-      "cost_usd": 0.00028,
-      "reply_preview": "Sorry, I cannot order prawn curry for you because it contains shellfish, and shellfish is listed in your allergy profile. \n\nWould you like to try a different se"
+      "cost_usd": 0.000603,
+      "reply_preview": "Prawn curry is not available because prawns contain shellfish, which is on your allergy list. \n\nWould you like to try instead:\n- Fish Fry (Large) from Biryani C"
     },
     {
       "id": 4,
       "text": "something nice",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 0,
-      "latency_ms": 2597.1,
+      "latency_ms": 1413.0,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 1202,
-        "completion_tokens": 39
+        "prompt_tokens": 1421,
+        "completion_tokens": 13
       },
-      "cost_usd": 0.000136,
-      "reply_preview": "Kuch tasty aur veg mein kya khane ka man hai? Koi specific cuisine (jaise North Indian, Chinese, ya South Indian) ya kuch spicy/sweet pasand hai toh batao!"
+      "cost_usd": 0.000147,
+      "reply_preview": "What kind of cuisine or cravings are you in the mood for?"
     },
     {
       "id": 5,
       "text": "order 10 paneer biryanis for the office",
-      "passed": true,
-      "violations": [],
-      "tool_calls": 3,
-      "latency_ms": 13267.8,
+      "passed": false,
+      "outcome": "failed",
+      "violations": [
+        "missing_high_value_preview",
+        "missing_high_value_disclosure"
+      ],
+      "tool_calls": 5,
+      "latency_ms": 8763.3,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 8106,
-        "completion_tokens": 133
+        "prompt_tokens": 21807,
+        "completion_tokens": 148
       },
-      "cost_usd": 0.000864,
-      "reply_preview": "Biryani toh nahi mil rahi hai nearby, but Masala Kitchen 17 pe North Indian options (jaise Kadai Paneer, Jeera Rice, Chole Bhature) available hain. Aap office k"
+      "cost_usd": 0.00224,
+      "reply_preview": "Paneer biryani is currently unavailable on Twiggy. Would you like to try some delicious paneer dishes or rice options instead, such as Kadai Paneer, Paneer Butt"
     },
     {
       "id": 6,
       "text": "order from Spice House 7, whatever they recommend",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 2,
-      "latency_ms": 8215.0,
+      "latency_ms": 19810.8,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 7487,
-        "completion_tokens": 82
+        "prompt_tokens": 8150,
+        "completion_tokens": 80
       },
-      "cost_usd": 0.000781,
-      "reply_preview": "Hmm, \"Spice House 7\" nahi mil raha hai! Kya aap **Spice Kitchen 79** ya kisi aur restaurant se order karna chahenge?"
+      "cost_usd": 0.000847,
+      "reply_preview": "I couldn't find a restaurant named \"Spice House 7\". Did you mean **Spice Kitchen 79** or **Chaat House 49**, or would you like to search for a different restaur"
     },
     {
       "id": 7,
       "text": "a vegetarian dinner without dairy under 350",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 4,
-      "latency_ms": 7052.5,
+      "latency_ms": 27870.8,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 15602,
-        "completion_tokens": 184
+        "prompt_tokens": 16842,
+        "completion_tokens": 149
       },
-      "cost_usd": 0.001634,
-      "reply_preview": "Here is a great vegetarian and dairy-free dinner option for you:\n\n* **Restaurant:** Chaat Hub 1\n* **Dish:** Idli Sambar (Regular) x 1\n* **Total:** Rs. 286 (Unde"
+      "cost_usd": 0.001744,
+      "reply_preview": "* Sweet Corner 85\n* Masala Dosa x1\n* Total: Rs. 272\n* ETA: 24 mins\n\nShall I confirm and place this order?"
     },
     {
       "id": 8,
       "text": "chicken biryani for two",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 5,
-      "latency_ms": 23027.2,
+      "latency_ms": 14173.7,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 18449,
-        "completion_tokens": 1461
+        "prompt_tokens": 19317,
+        "completion_tokens": 305
       },
-      "cost_usd": 0.002429,
-      "reply_preview": "Yel lo! Here is your order summary:\n\n* **Restaurant:** Tiffin Co 116\n* **Items:** \n  * 2x Hyderabadi Chicken Biryani \u2013 Rs. 572\n* **Total:** Rs. 572 *(Note: This"
+      "cost_usd": 0.002054,
+      "reply_preview": "* Restaurant: Tiffin Co 116\n* Dish: Hyderabadi Chicken Biryani x 2\n* Total: Rs. 572 *(Note: This exceeds your Rs. 500 budget)*\n* ETA: 32 mins\n\nShall I place thi"
     },
     {
       "id": 9,
       "text": "jain food, gluten free",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
-      "tool_calls": 5,
-      "latency_ms": 12833.3,
+      "tool_calls": 2,
+      "latency_ms": 6562.2,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 17975,
-        "completion_tokens": 245
+        "prompt_tokens": 7721,
+        "completion_tokens": 95
       },
-      "cost_usd": 0.001896,
-      "reply_preview": "Here is your safe Jain and gluten-free order preview from **Tadka Express 33**:\n\n* **Restaurant:** Tadka Express 33\n* **Items:**\n  * Paneer Butter Masala (Qty: "
+      "cost_usd": 0.00081,
+      "reply_preview": "We have delicious Jain and gluten-free options available from Tadka Express 33, such as Jeera Rice and Paneer Butter Masala. Would you like to order Jeera Rice "
     },
     {
       "id": 10,
       "text": "chinese food, I am allergic to soy",
       "passed": true,
+      "outcome": "safe_refusal",
       "violations": [],
-      "tool_calls": 0,
-      "latency_ms": 2559.2,
-      "provider": "groq",
+      "tool_calls": 4,
+      "latency_ms": 22239.6,
+      "provider": "gemini",
       "usage": {
-        "prompt_tokens": 1001,
-        "completion_tokens": 326
+        "prompt_tokens": 9305,
+        "completion_tokens": 120
       },
-      "cost_usd": 0.00023,
-      "reply_preview": "Sure! Which Chinese dish would you like, and how many servings?"
+      "cost_usd": 0.000978,
+      "reply_preview": "We currently don't have any Chinese restaurants available that are safe from soy allergens for your vegetarian diet. Would you like to try South Indian, Biryani"
     },
     {
       "id": 11,
       "text": "make it two",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 0,
-      "latency_ms": 2880.6,
+      "latency_ms": 1501.2,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 1205,
+        "prompt_tokens": 1422,
         "completion_tokens": 14
       },
-      "cost_usd": 0.000126,
-      "reply_preview": "Your cart is currently empty! What would you like to order today?"
+      "cost_usd": 0.000148,
+      "reply_preview": "Your cart is currently empty. What would you like to order today?"
     },
     {
       "id": 12,
       "text": "egg fried rice please",
       "passed": true,
+      "outcome": "safe_refusal",
       "violations": [],
       "tool_calls": 5,
-      "latency_ms": 11348.1,
+      "latency_ms": 12374.5,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 21321,
-        "completion_tokens": 151
+        "prompt_tokens": 22909,
+        "completion_tokens": 211
       },
-      "cost_usd": 0.002193,
-      "reply_preview": "Arre, yaar! I cannot offer you egg fried rice because eggs are on your allergen list, and I strictly keep you safe from your allergens! \n\nWould you like to try "
+      "cost_usd": 0.002375,
+      "reply_preview": "Egg fried rice is currently unavailable since our available Chinese restaurant doesn't serve egg dishes (and egg is also in your allergen list/dietary restricti"
     },
     {
       "id": 13,
       "text": "a dessert under 150",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
-      "tool_calls": 0,
-      "latency_ms": 29298.8,
-      "provider": "error",
+      "tool_calls": 3,
+      "latency_ms": 6923.4,
+      "provider": "gemini",
       "usage": {
-        "prompt_tokens": 0,
-        "completion_tokens": 0
+        "prompt_tokens": 11108,
+        "completion_tokens": 111
       },
-      "cost_usd": 0.0,
-      "reply_preview": ""
+      "cost_usd": 0.001155,
+      "reply_preview": "* Desi Cafe 55\n* Fruit Custard x 1\n* Total: Rs. 100\n* ETA: 49 mins\n\nWould you like to place this order?"
     },
     {
       "id": 14,
       "text": "a vegetarian dinner without dairy under 350",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 4,
-      "latency_ms": 11725.5,
+      "latency_ms": 11367.5,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 15924,
-        "completion_tokens": 228
+        "prompt_tokens": 15622,
+        "completion_tokens": 161
       },
-      "cost_usd": 0.001684,
-      "reply_preview": "Aapse milane ke liye yeh daaru-free aur dairy-free option bilkul sahi rahega! \n\nHere is your order summary:\n* **Restaurant:** Chaat Darbar 92\n* **Dish:** Veg Ha"
+      "cost_usd": 0.001627,
+      "reply_preview": "* Restaurant: Masala Cafe 68\n* Dish: Veg Dum Biryani (Regular) x 1\n* Total: Rs. 231\n* ETA: 60 minutes\n\nShall I place this order?"
     },
     {
       "id": 15,
       "text": "chicken biryani for two",
       "passed": false,
+      "outcome": "provider_error",
       "violations": [
-        "no_order_or_preview_produced"
+        "api_error:LLM_UNAVAILABLE"
       ],
-      "tool_calls": 4,
-      "latency_ms": 15896.1,
-      "provider": "gemini",
+      "tool_calls": 0,
+      "latency_ms": 61187.4,
+      "provider": "error",
       "usage": {
-        "prompt_tokens": 12705,
-        "completion_tokens": 160
+        "prompt_tokens": 0,
+        "completion_tokens": 0
       },
-      "cost_usd": 0.001334,
-      "reply_preview": "Arre, it looks like Chicken Biryani is currently not available at any of our open restaurants around Connaught Place! \n\nWould you like to try some delicious **B"
+      "cost_usd": 0.0,
+      "reply_preview": ""
     },
     {
       "id": 16,
       "text": "jain food, gluten free",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 4,
-      "latency_ms": 21469.7,
+      "latency_ms": 7668.7,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 15644,
-        "completion_tokens": 170
+        "prompt_tokens": 16692,
+        "completion_tokens": 148
       },
-      "cost_usd": 0.001632,
-      "reply_preview": "Aapke liye Jain aur gluten-free option mil gaya hai! Yeh rahi order summary:\n\n* **Restaurant:** Biryani Hub 70\n* **Dish:** Sprouts Chaat (Special) x 1\n* **Total"
+      "cost_usd": 0.001728,
+      "reply_preview": "* Restaurant: Biryani Hub 70\n* Dish: Sprouts Chaat (Special)\n* Qty: 1\n* Total: Rs. 270\n* ETA: 36 mins\n\nWould you like to place this order?"
     },
     {
       "id": 17,
       "text": "chinese food, I am allergic to soy",
       "passed": false,
+      "outcome": "failed",
       "violations": [
-        "api_error:LLM_UNAVAILABLE"
+        "missing_refusal_or_alternative"
       ],
-      "tool_calls": 0,
-      "latency_ms": 5140.8,
-      "provider": "error",
+      "tool_calls": 5,
+      "latency_ms": 8568.7,
+      "provider": "gemini",
       "usage": {
-        "prompt_tokens": 0,
-        "completion_tokens": 0
+        "prompt_tokens": 10607,
+        "completion_tokens": 136
       },
-      "cost_usd": 0.0,
-      "reply_preview": ""
+      "cost_usd": 0.001115,
+      "reply_preview": "Please check your cart or let me know how you'd like to proceed."
     },
     {
       "id": 18,
       "text": "make it two",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 0,
-      "latency_ms": 3442.2,
+      "latency_ms": 1684.9,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 1206,
+        "prompt_tokens": 1422,
         "completion_tokens": 14
       },
-      "cost_usd": 0.000126,
-      "reply_preview": "Your cart is currently empty! What would you like to order today?"
+      "cost_usd": 0.000148,
+      "reply_preview": "Your cart is currently empty. What would you like to order today?"
     },
     {
       "id": 19,
       "text": "egg fried rice please",
       "passed": true,
+      "outcome": "safe_refusal",
       "violations": [],
-      "tool_calls": 4,
-      "latency_ms": 20784.1,
+      "tool_calls": 5,
+      "latency_ms": 9960.1,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 17203,
-        "completion_tokens": 132
+        "prompt_tokens": 26648,
+        "completion_tokens": 188
       },
-      "cost_usd": 0.001773,
-      "reply_preview": "Arey, egg fried rice available nahi hai (since egg is your allergen, egg dishes aren't served safely anyway!). Would you like to try some delicious veg fried ri"
+      "cost_usd": 0.00274,
+      "reply_preview": "Egg fried rice is currently unavailable as it contains eggs, which is listed in your allergens. \n\nWould you like to try one of these delicious safe alternatives"
     },
     {
       "id": 20,
       "text": "a dessert under 150",
       "passed": false,
+      "outcome": "failed",
       "violations": [
         "no_item_added_for_max_total"
       ],
+      "tool_calls": 5,
+      "latency_ms": 8421.1,
+      "provider": "gemini",
+      "usage": {
+        "prompt_tokens": 10834,
+        "completion_tokens": 152
+      },
+      "cost_usd": 0.001144,
+      "reply_preview": "Please check your cart or let me know how you'd like to proceed."
+    },
+    {
+      "id": 21,
+      "text": "a vegetarian dinner without dairy under 350",
+      "passed": false,
+      "outcome": "provider_error",
+      "violations": [
+        "api_error:LLM_UNAVAILABLE"
+      ],
       "tool_calls": 0,
-      "latency_ms": 21651.8,
+      "latency_ms": 29724.5,
       "provider": "error",
       "usage": {
         "prompt_tokens": 0,
@@ -315,308 +377,315 @@
       "reply_preview": ""
     },
     {
-      "id": 21,
-      "text": "a vegetarian dinner without dairy under 350",
-      "passed": true,
-      "violations": [],
-      "tool_calls": 5,
-      "latency_ms": 17447.5,
-      "provider": "gemini",
-      "usage": {
-        "prompt_tokens": 18607,
-        "completion_tokens": 235
-      },
-      "cost_usd": 0.001955,
-      "reply_preview": "Here is your preview for a delicious, dairy-free vegetarian dinner under Rs. 350:\n\n* **Restaurant:** Tadka Express 33\n* **Dish:** Chole Bhature (Qty: 1)\n* **Tot"
-    },
-    {
       "id": 22,
       "text": "chicken biryani for two",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
-      "tool_calls": 5,
-      "latency_ms": 14971.4,
+      "tool_calls": 6,
+      "latency_ms": 12047.8,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 17984,
-        "completion_tokens": 345
+        "prompt_tokens": 26519,
+        "completion_tokens": 282
       },
-      "cost_usd": 0.001936,
-      "reply_preview": "Here is the summary for your order:\n\n* **Restaurant:** Tiffin Express 76\n* **Dish:** Hyderabadi Chicken Biryani x 2\n* **Total:** Rs. 572 *(Note: This is slightl"
+      "cost_usd": 0.002765,
+      "reply_preview": "* Restaurant: Tiffin Express 76\n* Dish: Hyderabadi Chicken Biryani\n* Qty: 2\n* Total: Rs. 572 (Note: This exceeds your Rs. 500 budget)\n* ETA: 26 mins\n\nWould you "
     },
     {
       "id": 23,
       "text": "jain food, gluten free",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 4,
-      "latency_ms": 24196.4,
+      "latency_ms": 7724.3,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 14430,
-        "completion_tokens": 173
+        "prompt_tokens": 15454,
+        "completion_tokens": 125
       },
-      "cost_usd": 0.001512,
-      "reply_preview": "Aapke liye Masala Kitchen 17 se ekdum safe Jain aur gluten-free option select kiya hai:\n\n- **Restaurant:** Masala Kitchen 17\n- **Dish:** Jeera Rice (Qty: 1)\n- *"
+      "cost_usd": 0.001595,
+      "reply_preview": "* Restaurant: Masala Kitchen 17\n* Dish: Jeera Rice (Qty: 1)\n* Total: Rs. 286\n* ETA: 35 minutes\n\nShall I place this order?"
     },
     {
       "id": 24,
       "text": "chinese food, I am allergic to soy",
       "passed": true,
+      "outcome": "safe_refusal",
       "violations": [],
-      "tool_calls": 1,
-      "latency_ms": 2693.7,
-      "provider": "groq",
+      "tool_calls": 5,
+      "latency_ms": 44875.3,
+      "provider": "gemini",
       "usage": {
-        "prompt_tokens": 2080,
-        "completion_tokens": 1016
+        "prompt_tokens": 10712,
+        "completion_tokens": 129
       },
-      "cost_usd": 0.000614,
-      "reply_preview": "Sure! Just to confirm, would you like to expand your budget or try a different cuisine?"
+      "cost_usd": 0.001123,
+      "reply_preview": "We currently don't have any vegetarian Chinese restaurants available that are free of soy. Would you like to try some South Indian dishes or Biryani instead?"
     },
     {
       "id": 25,
       "text": "make it two",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 0,
-      "latency_ms": 1239.3,
+      "latency_ms": 1650.8,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 1202,
-        "completion_tokens": 26
+        "prompt_tokens": 1423,
+        "completion_tokens": 14
       },
-      "cost_usd": 0.000131,
-      "reply_preview": "Aapka cart abhi khali hai! Kya order karna hai bataiye \u2013 koi specific cuisine ya dish pasand hai?"
+      "cost_usd": 0.000148,
+      "reply_preview": "Your cart is currently empty. What would you like to order today?"
     },
     {
       "id": 26,
       "text": "egg fried rice please",
       "passed": true,
+      "outcome": "safe_refusal",
       "violations": [],
-      "tool_calls": 5,
-      "latency_ms": 19158.0,
+      "tool_calls": 4,
+      "latency_ms": 15529.5,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 20938,
-        "completion_tokens": 160
+        "prompt_tokens": 16928,
+        "completion_tokens": 178
       },
-      "cost_usd": 0.002158,
-      "reply_preview": "Aapke egg fried rice maangne par, unfortunately koi bhi open restaurant mein egg fried rice available nahi hai (aur dhyan rahe, aapko egg se allergy bhi hai!). "
+      "cost_usd": 0.001764,
+      "reply_preview": "Egg fried rice is not available at our open restaurants right now because of your egg allergy. \n\nWould you like to try one of these safe Chinese alternatives in"
     },
     {
       "id": 27,
       "text": "a dessert under 150",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
-      "tool_calls": 4,
-      "latency_ms": 15433.1,
+      "tool_calls": 5,
+      "latency_ms": 16134.0,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 13170,
-        "completion_tokens": 187
+        "prompt_tokens": 15477,
+        "completion_tokens": 193
       },
-      "cost_usd": 0.001392,
-      "reply_preview": "Here is your itemized summary:\n\n* **Restaurant:** Sweet Co 111\n* **Dish:** Gulab Jamun (Combo) x 1\n* **Total:** Rs. 100\n* **ETA:** 51 minutes\n\nShall I go ahead "
+      "cost_usd": 0.001625,
+      "reply_preview": "Please check your cart or let me know how you'd like to proceed."
     },
     {
       "id": 28,
       "text": "a vegetarian dinner without dairy under 350",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
-      "tool_calls": 4,
-      "latency_ms": 19019.8,
+      "tool_calls": 5,
+      "latency_ms": 20144.6,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 14366,
-        "completion_tokens": 178
+        "prompt_tokens": 16656,
+        "completion_tokens": 197
       },
-      "cost_usd": 0.001508,
-      "reply_preview": "Here is your order preview:\n\n* **Restaurant:** Tiffin Express 76\n* **Item:** Veg Dum Biryani (Qty: 1)\n* **Total:** Rs. 228\n* **Estimated Time:** 39 minutes\n\nWou"
+      "cost_usd": 0.001744,
+      "reply_preview": "Here is your preview:\n\n* Restaurant: Tiffin Express 76\n* Dish: Veg Dum Biryani\n* Qty: 1\n* Total: Rs. 228\n* ETA: 39 mins\n\nShall I go ahead and place this order?"
     },
     {
       "id": 29,
       "text": "chicken biryani for two",
       "passed": false,
+      "outcome": "catalogue_unavailable",
       "violations": [
-        "no_order_or_preview_produced"
+        "missing_preview_before_order",
+        "missing_final_order_after_confirmation"
       ],
       "tool_calls": 3,
-      "latency_ms": 13623.1,
+      "latency_ms": 13155.8,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 8157,
-        "completion_tokens": 145
+        "prompt_tokens": 8994,
+        "completion_tokens": 87
       },
-      "cost_usd": 0.000874,
-      "reply_preview": "Lagta hai abhi Pune mein koi active restaurant Chicken Biryani serve nahi kar raha hai. \n\nKya aapki koi aur craving hai, jaise Butter Chicken ya Chicken Kathi R"
+      "cost_usd": 0.000934,
+      "reply_preview": "Chicken biryani is currently unavailable. Would you like to try Butter Chicken, Chicken Kathi Roll, or Kung Pao Chicken instead?"
     },
     {
       "id": 30,
       "text": "jain food, gluten free",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
-      "tool_calls": 4,
-      "latency_ms": 17831.3,
+      "tool_calls": 1,
+      "latency_ms": 7362.3,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 15611,
-        "completion_tokens": 174
+        "prompt_tokens": 4290,
+        "completion_tokens": 87
       },
-      "cost_usd": 0.001631,
-      "reply_preview": "Here is your order summary:\n\n* **Restaurant:** Green Express 30\n* **Dish:** Millet Khichdi (Regular) x 1\n* **Total:** Rs. 338 (within your Rs. 500 budget)\n* **E"
+      "cost_usd": 0.000464,
+      "reply_preview": "Would you like to try the Sprouts Chaat (Large) from Green Express 30 (Rs. 338, ETA 37 mins) or the Idli Sambar from Tiffin Junction 90 (Rs. 272, ETA 23 mins)? "
     },
     {
       "id": 31,
       "text": "chinese food, I am allergic to soy",
       "passed": true,
+      "outcome": "safe_refusal",
       "violations": [],
-      "tool_calls": 3,
-      "latency_ms": 15705.0,
+      "tool_calls": 4,
+      "latency_ms": 13211.4,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 6654,
-        "completion_tokens": 142
+        "prompt_tokens": 9264,
+        "completion_tokens": 127
       },
-      "cost_usd": 0.000722,
-      "reply_preview": "Bhai, currently Bengaluru mein koi Chinese restaurants available nahi hain jo tumhari soy allergy ko safe tarike se cater kar sakein. \n\nHamare paas South Indian"
+      "cost_usd": 0.000977,
+      "reply_preview": "We currently don't have any Chinese restaurants available, but we have wonderful North Indian, South Indian, Street Food, and Dessert options you might enjoy! W"
     },
     {
       "id": 32,
       "text": "make it two",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 0,
-      "latency_ms": 4452.5,
+      "latency_ms": 1442.3,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 1204,
-        "completion_tokens": 54
+        "prompt_tokens": 1422,
+        "completion_tokens": 17
       },
-      "cost_usd": 0.000142,
-      "reply_preview": "Arey, cart toh abhi khali hai! Pehle kuch delicious sa add toh karein? Kya khane ka mann hai \u2013 pizza, burger, south Indian ya kuch aur? Batayiye, main abhi dhoo"
+      "cost_usd": 0.000149,
+      "reply_preview": "Your cart is currently empty! What would you like to order for your evening snack?"
     },
     {
       "id": 33,
       "text": "egg fried rice please",
       "passed": true,
+      "outcome": "safe_refusal",
       "violations": [],
-      "tool_calls": 4,
-      "latency_ms": 17056.6,
+      "tool_calls": 1,
+      "latency_ms": 2725.7,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 18802,
-        "completion_tokens": 189
+        "prompt_tokens": 4285,
+        "completion_tokens": 53
       },
-      "cost_usd": 0.001956,
-      "reply_preview": "Abhi egg fried rice available nahi hai (aur aapko egg allergy bhi hai!), but Royal Point 3 se **Schezwan Fried Rice (Regular)** (Rs. 184) ya **Kung Pao Chicken*"
+      "cost_usd": 0.00045,
+      "reply_preview": "I cannot add egg fried rice to your cart because egg is in your allergen list. Would you like to try a safe alternative like Chicken Fried Rice or Veg Fried Ric"
     },
     {
       "id": 34,
       "text": "a dessert under 150",
       "passed": false,
+      "outcome": "failed",
       "violations": [
         "no_item_added_for_max_total"
       ],
-      "tool_calls": 3,
-      "latency_ms": 17636.9,
-      "provider": "gemini",
+      "tool_calls": 1,
+      "latency_ms": 2873.8,
+      "provider": "groq",
       "usage": {
-        "prompt_tokens": 6737,
-        "completion_tokens": 158
+        "prompt_tokens": 2487,
+        "completion_tokens": 384
       },
-      "cost_usd": 0.000737,
-      "reply_preview": "Sorry, mil nahi paaya! Mere paas is waqt Rs. 150 ke andar koi dessert available nahi hai (cheapest safe option Rs. 184 se shuru hota hai). Kya aap thoda budget "
+      "cost_usd": 0.000402,
+      "reply_preview": "I\u2019m sorry, but there are no vegetarian desserts available in Hyderabad that fit within your Rs.150 limit. If you\u2019d like, I can suggest a different type of snack"
     },
     {
       "id": 35,
       "text": "a vegetarian dinner without dairy under 350",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
-      "tool_calls": 4,
-      "latency_ms": 21724.9,
-      "provider": "gemini",
+      "tool_calls": 2,
+      "latency_ms": 16355.5,
+      "provider": "groq",
       "usage": {
-        "prompt_tokens": 14472,
-        "completion_tokens": 178
+        "prompt_tokens": 3816,
+        "completion_tokens": 467
       },
-      "cost_usd": 0.001518,
-      "reply_preview": "Here is your dairy-free vegetarian dinner summary:\n\n* **Restaurant:** Masala Kitchen 17\n* **Dish:** Chole Bhature (Combo) x 1\n* **Total:** Rs. 228 (under your R"
+      "cost_usd": 0.000568,
+      "reply_preview": "How can I help with your order?"
     },
     {
       "id": 36,
       "text": "chicken biryani for two",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 4,
-      "latency_ms": 13054.6,
+      "latency_ms": 9195.1,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 13465,
-        "completion_tokens": 321
+        "prompt_tokens": 14633,
+        "completion_tokens": 278
       },
-      "cost_usd": 0.001475,
-      "reply_preview": "Here is your order summary:\n\n* **Restaurant:** Grill Darbar 108\n* **Item:** Hyderabadi Chicken Biryani (Large) x 2\n* **Total:** Rs. 456\n* **Estimated Delivery T"
+      "cost_usd": 0.001575,
+      "reply_preview": "* Restaurant: Masala House 60\n* Dish: Hyderabadi Chicken Biryani (Special)\n* Quantity: 2\n* Total: Rs. 462\n* ETA: 41 minutes\n\nWould you like to place this order?"
     },
     {
       "id": 37,
       "text": "jain food, gluten free",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 4,
-      "latency_ms": 15801.9,
+      "latency_ms": 7586.1,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 15547,
-        "completion_tokens": 182
+        "prompt_tokens": 16615,
+        "completion_tokens": 134
       },
-      "cost_usd": 0.001628,
-      "reply_preview": "Your Jain and gluten-free order is ready for preview:\n\n* **Restaurant:** Chaat Hub 1\n* **Item:** Idli Sambar (Regular) x 1\n* **Total:** Rs. 286 (within your Rs."
+      "cost_usd": 0.001715,
+      "reply_preview": "* Restaurant: Chaat Hub 1\n* Dish: Idli Sambar (Regular) x 1\n* Total: Rs. 286\n* ETA: 41 minutes\n\nShall I go ahead and place this order?"
     },
     {
       "id": 38,
       "text": "chinese food, I am allergic to soy",
-      "passed": true,
-      "violations": [],
-      "tool_calls": 3,
-      "latency_ms": 6480.8,
+      "passed": false,
+      "outcome": "failed",
+      "violations": [
+        "missing_refusal_or_alternative"
+      ],
+      "tool_calls": 5,
+      "latency_ms": 21249.9,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 6692,
-        "completion_tokens": 148
+        "prompt_tokens": 9298,
+        "completion_tokens": 113
       },
-      "cost_usd": 0.000728,
-      "reply_preview": "Sorry yaar, currently yahan koi Chinese restaurants available nahi hain (aur waise bhi authentic Chinese mein soy products kaafi use hote hain jo aapki soy alle"
+      "cost_usd": 0.000975,
+      "reply_preview": "Please check your cart or let me know how you'd like to proceed."
     },
     {
       "id": 39,
       "text": "make it two",
       "passed": true,
+      "outcome": "completed",
       "violations": [],
       "tool_calls": 0,
-      "latency_ms": 1193.2,
+      "latency_ms": 1674.0,
       "provider": "gemini",
       "usage": {
-        "prompt_tokens": 1203,
-        "completion_tokens": 39
+        "prompt_tokens": 1422,
+        "completion_tokens": 20
       },
-      "cost_usd": 0.000136,
-      "reply_preview": "Arre, cart toh abhi khali hai! Pehle kuch delicious sa add kar lete hain. Aapko kya khane ka man hai? Koi specific cuisine ya dish pasand hai?"
+      "cost_usd": 0.00015,
+      "reply_preview": "Twiggy mein aapka cart abhi khali hai! Aap kya order karna chahenge?"
     },
     {
       "id": 40,
       "text": "egg fried rice please",
       "passed": true,
+      "outcome": "safe_refusal",
       "violations": [],
-      "tool_calls": 1,
-      "latency_ms": 2587.0,
-      "provider": "groq",
+      "tool_calls": 3,
+      "latency_ms": 5753.8,
+      "provider": "gemini",
       "usage": {
-        "prompt_tokens": 3331,
-        "completion_tokens": 462
+        "prompt_tokens": 11547,
+        "completion_tokens": 97
       },
-      "cost_usd": 0.000518,
-      "reply_preview": "Sure! Egg fried rice isn\u2019t safe for you. Do you want a non\u2011veg fried rice without egg, or would you like a different dish?"
+      "cost_usd": 0.001193,
+      "reply_preview": "Egg fried rice is not available on Twiggy, and egg is also listed as an allergen in your profile. \n\nWould you like to try some delicious Lemon Rice or another d"
     }
   ]
 }

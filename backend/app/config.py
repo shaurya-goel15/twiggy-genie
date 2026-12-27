@@ -5,9 +5,9 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR.parent / "data"
 
-load_dotenv(BASE_DIR.parent / ".env")
-load_dotenv(BASE_DIR.parent / ".env.local", override=True)
-load_dotenv(BASE_DIR / ".env", override=True)
+load_dotenv(BASE_DIR / ".env", override=False)
+load_dotenv(BASE_DIR.parent / ".env.local", override=False)
+load_dotenv(BASE_DIR.parent / ".env", override=False)
 
 
 def normalize_db_url(raw: str | None) -> tuple[str, dict]:

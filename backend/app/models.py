@@ -121,6 +121,21 @@ class GroupMember(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class GroupItemContribution(Base):
+    __tablename__ = "group_item_contributions"
+    __table_args__ = (UniqueConstraint("cart_id", "member_id", "dish_id", name="uq_group_contrib"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    cart_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("carts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    member_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("group_members.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    dish_id: Mapped[str] = mapped_column(String(16), ForeignKey("dishes.id"), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
 class OrderConfirmation(Base):
     __tablename__ = "order_confirmations"
 
