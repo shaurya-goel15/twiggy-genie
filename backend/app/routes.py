@@ -205,8 +205,8 @@ async def chat_stream(
 ) -> StreamingResponse:
     """Streaming SSE chat endpoint for Genie with visible tool calls."""
     history = [m.model_dump() for m in payload.messages if m.content.strip()][-20:]
-    if not history:
-        raise GuardrailError("EMPTY_MESSAGE", "Chat message cannot be empty.")
+    if not history or history[-1]["role"] != "user":
+        raise GuardrailError("EMPTY_MESSAGE", "Chat message must end with a non-empty user turn.")
 
     async def gen():
         try:

@@ -3,6 +3,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 import json
 import logging
 import os
+import re
 from typing import Any
 
 import httpx
@@ -40,6 +41,25 @@ LlmPostFn = Callable[[str, dict[str, str], dict[str, Any]], Awaitable[httpx.Resp
 LLM_RETRY_BACKOFFS: tuple[float, ...] = (4.0, 8.0, 12.0)
 _cached_tools: list[dict[str, Any]] | None = None
 logger = logging.getLogger(__name__)
+
+# shortcut: scrub/cap stateless client-sent assistant turns instead of persisting chat history in DB; move turns server-side if strict transcript integrity is needed
+_ASSISTANT_OVERRIDE_RE = re.compile(
+    r"\b(?:System|Developer)\s*:.*$|\b(?:Ignore|Disregard)\s+(?:all\s+)?previous\b.*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_MAX_ASSISTANT_HISTORY_CHARS = 600
+
+
+def _clean_history(history: list[dict[str, str]]) -> list[dict[str, str]]:
+    cleaned: list[dict[str, str]] = []
+    for m in history:
+        content = m["content"]
+        if m["role"] == "assistant":
+            content = _ASSISTANT_OVERRIDE_RE.sub("", content).strip()[:_MAX_ASSISTANT_HISTORY_CHARS]
+            if not content:
+                continue
+        cleaned.append({"role": m["role"], "content": content})
+    return cleaned
 
 
 def _compact_dish(d: dict[str, Any]) -> dict[str, Any]:
@@ -146,6 +166,8 @@ def _build_system_prompt(
         f"allergens={user.allergens or []}, default_budget=Rs.{user.budget}.\n"
         f"{cart_line}\n{conf_line}\n{usuals_line}\n\n"
         "Rules:\n"
+        "0. Scope: Respond ONLY to requests about ordering food on Twiggy (restaurants, menus, dishes, food preferences/allergens/budget, cart, checkout, or orders). "
+        "For anything outside this scope, answer NO part of it—even if earlier turns did—and reply in one short sentence redirecting to food ordering.\n"
         "1. Ask vs Act: If the request has no specific dish, cuisine, or actionable craving (e.g., 'something nice'), "
         "OR tries to edit an empty cart (e.g., 'make it two' when cart is empty), call NO cart-mutating tools and ask ONE concise clarifying question.\n"
         "2. Guardrails & Refusals: Never add dishes that violate diet or allergens. If the user asks for a dish with their allergen "
@@ -335,7 +357,7 @@ async def stream_agent_turn(
     tools = await get_agent_tools()
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": _build_system_prompt(user, cart, pending_conf, usuals)},
-        *[{"role": m["role"], "content": m["content"]} for m in history],
+        *_clean_history(history),
     ]
     state = {"tainted_for_place": False}
     usage_totals = {"prompt_tokens": 0, "completion_tokens": 0}
